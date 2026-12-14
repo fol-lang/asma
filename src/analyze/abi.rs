@@ -1,0 +1,365 @@
+use crate::analyze::cfg::{build_cfg, Cfg};
+use crate::arch::inst_effects;
+use crate::diag::{AsmaDiag, DiagSeverity};
+use crate::ir::{AbiLocation, Function, FunctionItem, Operand, Reg, RegClass};
+use crate::target::{Arch, CallingConv};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FunctionAnalysis {
+    pub name: String,
+    pub arch: Arch,
+    pub calling_conv: CallingConv,
+    pub instruction_count: usize,
+    pub basic_block_count: usize,
+    pub has_calls: bool,
+    pub registers_read: Vec<String>,
+    pub registers_written: Vec<String>,
+    pub callee_saved_clobbered: Vec<String>,
+    pub net_stack_delta: i64,
+    pub abi_compliant: bool,
+    pub cfg: Cfg,
+    pub diagnostics: Vec<AsmaDiag>,
+}
+
+/// Statically verifies CFG, callee-saved registers, stack balance/alignment, and return init.
+pub fn analyze_function(func: &Function) -> FunctionAnalysis {
+    let cfg = build_cfg(func);
+    let mut diags = Vec::new();
+
+    for (lbl, item_idx) in &cfg.undefined_labels {
+        let span = match &func.items[*item_idx] {
+            FunctionItem::Inst(inst) => inst.span,
+            _ => func.span,
+        };
+        diags.push(AsmaDiag::error(
+            "M1015",
+            format!("undefined local branch label '{lbl}' in '{}'", func.name),
+            span,
+        ));
+    }
+
+    let cc = func.sig.calling_conv;
+    let check_abi = cc != CallingConv::Naked;
+
+    if !cc.is_compatible_with(func.arch) {
+        diags.push(AsmaDiag::error(
+            "M2001",
+            format!(
+                "calling convention '{}' is incompatible with arch '{}'",
+                cc, func.arch
+            ),
+            func.span,
+        ));
+    }
+
+    let mut reads = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    let mut saved_regs: HashSet<(RegClass, u8)> = HashSet::new();
+    let mut restored_regs: HashSet<(RegClass, u8)> = HashSet::new();
+    let mut written_regs: HashSet<(RegClass, u8, String)> = HashSet::new();
+    let mut inst_count = 0usize;
+    let mut has_calls = false;
+    let mut stack_delta = 0i64;
+
+    for item in &func.items {
+        let FunctionItem::Inst(inst) = item else {
+            continue;
+        };
+        inst_count += 1;
+        let fx = inst_effects(inst);
+        if fx.is_call {
+            has_calls = true;
+        }
+        if let Some(d) = fx.stack_delta {
+            stack_delta += d;
+        }
+        if fx.is_call && check_abi {
+            // Check 16-byte stack alignment at call site.
+            let misaligned = match func.arch {
+                Arch::X86_64 => ((stack_delta - 8).rem_euclid(16)) != 0,
+                Arch::Aarch64 | Arch::Riscv64 => (stack_delta.rem_euclid(16)) != 0,
+            };
+            if misaligned {
+                diags.push(
+                    AsmaDiag::error(
+                        "M2006",
+                        format!(
+                            "stack pointer is not 16-byte aligned at call site in '{}' (delta = {stack_delta})",
+                            func.name
+                        ),
+                        inst.span,
+                    )
+                    .with_hint(match func.arch {
+                        Arch::X86_64 => "on x86_64 entry rsp is 16n+8; push an odd number of registers or subtract 8 mod 16 before call",
+                        _ => "adjust sp by a multiple of 16 bytes before call",
+                    }),
+                );
+            }
+        }
+        if fx.is_ret && check_abi && stack_delta != 0 {
+            diags.push(AsmaDiag::error(
+                "M2007",
+                format!(
+                    "unbalanced stack at 'ret' in '{}' (net stack delta = {stack_delta}, expected 0)",
+                    func.name
+                ),
+                inst.span,
+            ));
+        }
+
+        // Track explicit callee-saved save/restore patterns
+        record_save_restore(inst, &mut saved_regs, &mut restored_regs);
+
+        for r in &fx.reads {
+            if !r.is_zero {
+                reads.insert(canonical_reg_label(r));
+            }
+        }
+        for r in &fx.writes {
+            if !r.is_zero {
+                writes.insert(canonical_reg_label(r));
+                written_regs.insert((r.class, r.id, canonical_reg_label(r)));
+            }
+        }
+    }
+
+    // Check missing return path
+    if check_abi {
+        for block in &cfg.blocks {
+            if block.reachable && block.falls_off_end && inst_count > 0 {
+                diags.push(AsmaDiag::error(
+                    "M2010",
+                    format!(
+                        "control flow can fall off the end of '{}' without executing 'ret'",
+                        func.name
+                    ),
+                    func.span,
+                ));
+                break;
+            }
+        }
+    }
+
+    // Check unreachable blocks (warning)
+    for block in &cfg.blocks {
+        if !block.reachable && !block.item_indices.is_empty() {
+            let span = block.item_indices.first().and_then(|&i| match &func.items[i] {
+                FunctionItem::Inst(inst) => inst.span,
+                _ => None,
+            });
+            diags.push(AsmaDiag::warning(
+                "M2011",
+                format!(
+                    "unreachable basic block {} in '{}'",
+                    block.label.as_deref().unwrap_or("<anon>"),
+                    func.name
+                ),
+                span,
+            ));
+        }
+    }
+
+    // Check callee-saved register clobbers
+    let mut clobbered = Vec::new();
+    if check_abi && !func.allow_unsaved {
+        for (class, id, label) in &written_regs {
+            if is_callee_saved(func.arch, cc, *class, *id, has_calls) {
+                let preserved = saved_regs.contains(&(*class, *id))
+                    && restored_regs.contains(&(*class, *id));
+                if !preserved {
+                    clobbered.push(label.clone());
+                }
+            }
+        }
+        clobbered.sort();
+        clobbered.dedup();
+        for reg_name in &clobbered {
+            diags.push(
+                AsmaDiag::error(
+                    "M2005",
+                    format!(
+                        "callee-saved register '{reg_name}' is clobbered in '{}' without being saved and restored",
+                        func.name
+                    ),
+                    func.span,
+                )
+                .with_hint(format!(
+                    "save and restore '{reg_name}' on the stack or use a caller-saved scratch register"
+                )),
+            );
+        }
+    }
+
+    // Check return register initialization for non-void functions
+    if check_abi && inst_count > 0 {
+        if let Some(AbiLocation::Reg {
+            name: ret_name,
+            is_fp,
+            ..
+        }) = func.sig.return_location(func.arch)
+        {
+            let ret_reg = crate::arch::parse_register(func.arch, &ret_name);
+            if let Some(ret_r) = ret_reg {
+                let param_already_in_ret = func
+                    .sig
+                    .param_locations(func.arch)
+                    .iter()
+                    .any(|(_, _, loc)| match loc {
+                        AbiLocation::Reg { name, .. } => crate::arch::parse_register(func.arch, name)
+                            .is_some_and(|pr| pr.class == ret_r.class && pr.id == ret_r.id),
+                        _ => false,
+                    });
+                let ret_written = written_regs
+                    .iter()
+                    .any(|(c, id, _)| *c == ret_r.class && *id == ret_r.id);
+                if !ret_written && !param_already_in_ret && !has_calls {
+                    let kind = if is_fp { "floating-point" } else { "integer" };
+                    diags.push(AsmaDiag::error(
+                        "M2008",
+                        format!(
+                            "function '{}' returns '{}' but never writes {kind} return register '{}'",
+                            func.name, func.sig.ret, ret_name
+                        ),
+                        func.span,
+                    ));
+                }
+            }
+        }
+    }
+
+    let abi_compliant = !diags.iter().any(|d| d.severity == DiagSeverity::Error);
+
+    FunctionAnalysis {
+        name: func.name.clone(),
+        arch: func.arch,
+        calling_conv: cc,
+        instruction_count: inst_count,
+        basic_block_count: cfg.blocks.len(),
+        has_calls,
+        registers_read: reads.into_iter().collect(),
+        registers_written: writes.into_iter().collect(),
+        callee_saved_clobbered: clobbered,
+        net_stack_delta: stack_delta,
+        abi_compliant,
+        cfg,
+        diagnostics: diags,
+    }
+}
+
+fn record_save_restore(
+    inst: &crate::ir::Instruction,
+    saved: &mut HashSet<(RegClass, u8)>,
+    restored: &mut HashSet<(RegClass, u8)>,
+) {
+    let m = inst.mnemonic.as_str();
+    match inst.arch {
+        Arch::X86_64 => {
+            if m == "push" {
+                if let Some(Operand::Reg(r)) = inst.operands.first() {
+                    saved.insert((r.class, r.id));
+                }
+            } else if m == "pop" {
+                if let Some(Operand::Reg(r)) = inst.operands.first() {
+                    restored.insert((r.class, r.id));
+                }
+            } else if m == "mov" {
+                if let [Operand::Mem(mem), Operand::Reg(r)] = inst.operands.as_slice() {
+                    if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 5) {
+                        saved.insert((r.class, r.id));
+                    }
+                } else if let [Operand::Reg(r), Operand::Mem(mem)] = inst.operands.as_slice() {
+                    if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 5) {
+                        restored.insert((r.class, r.id));
+                    }
+                }
+            }
+        }
+        Arch::Aarch64 => {
+            if matches!(m, "str" | "stp") {
+                let on_sp = inst.operands.last().is_some_and(|op| {
+                    matches!(op, Operand::Mem(mem) if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 29))
+                });
+                if on_sp {
+                    for op in &inst.operands {
+                        if let Operand::Reg(r) = op {
+                            saved.insert((r.class, r.id));
+                        }
+                    }
+                }
+            } else if matches!(m, "ldr" | "ldp") {
+                let on_sp = inst.operands.last().is_some_and(|op| {
+                    matches!(op, Operand::Mem(mem) if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 29))
+                });
+                if on_sp {
+                    for op in &inst.operands {
+                        if let Operand::Reg(r) = op {
+                            restored.insert((r.class, r.id));
+                        }
+                    }
+                }
+            }
+        }
+        Arch::Riscv64 => {
+            if matches!(m, "sd" | "fsd") {
+                if let [Operand::Reg(r), Operand::Mem(mem)] = inst.operands.as_slice() {
+                    if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 8) {
+                        saved.insert((r.class, r.id));
+                    }
+                }
+            } else if matches!(m, "ld" | "fld") {
+                if let [Operand::Reg(r), Operand::Mem(mem)] = inst.operands.as_slice() {
+                    if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 8) {
+                        restored.insert((r.class, r.id));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_callee_saved(
+    arch: Arch,
+    cc: CallingConv,
+    class: RegClass,
+    id: u8,
+    has_calls: bool,
+) -> bool {
+    match (arch, cc, class) {
+        (Arch::X86_64, CallingConv::SysV64, RegClass::Gpr) => {
+            matches!(id, 3 | 5 | 12 | 13 | 14 | 15)
+        }
+        (Arch::X86_64, CallingConv::Win64, RegClass::Gpr) => {
+            matches!(id, 3 | 5 | 6 | 7 | 12 | 13 | 14 | 15)
+        }
+        (Arch::X86_64, CallingConv::Win64, RegClass::Vec) => (6..=15).contains(&id),
+        (Arch::Aarch64, CallingConv::Aapcs64, RegClass::Gpr) => {
+            (19..=29).contains(&id) || (has_calls && id == 30)
+        }
+        (Arch::Aarch64, CallingConv::Aapcs64, RegClass::Fp | RegClass::Vec) => {
+            (8..=15).contains(&id)
+        }
+        (Arch::Riscv64, CallingConv::Lp64d, RegClass::Gpr) => {
+            id == 8 || id == 9 || (18..=27).contains(&id) || (has_calls && id == 1)
+        }
+        (Arch::Riscv64, CallingConv::Lp64d, RegClass::Fp) => {
+            id == 8 || id == 9 || (18..=27).contains(&id)
+        }
+        _ => false,
+    }
+}
+
+fn canonical_reg_label(r: &Reg) -> String {
+    match (r.arch, r.class) {
+        (Arch::X86_64, RegClass::Gpr) => {
+            crate::arch::x86_64::regs::GPR64
+                .get(r.id as usize)
+                .copied()
+                .unwrap_or(&r.name)
+                .to_string()
+        }
+        (Arch::Aarch64, RegClass::Gpr) if !r.is_sp && !r.is_zero => format!("x{}", r.id),
+        _ => r.name.clone(),
+    }
+}

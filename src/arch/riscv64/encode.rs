@@ -1,0 +1,522 @@
+use crate::diag::{AsmaDiag, AsmaError, Span};
+use crate::ir::{Instruction, Operand, Reg, RelocKind, RelocModifier, Relocation};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct EncodedRvInst {
+    pub words: Vec<u32>,
+    pub reloc: Option<Relocation>,
+}
+
+fn err(code: &str, msg: impl Into<String>, span: Option<Span>) -> AsmaError {
+    AsmaError::single(AsmaDiag::error(code, msg, span))
+}
+
+fn rn(r: &Reg) -> u32 {
+    (r.id & 31) as u32
+}
+
+fn enc_r(opcode: u32, rd: u32, funct3: u32, rs1: u32, rs2: u32, funct7: u32) -> u32 {
+    (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn enc_i(opcode: u32, rd: u32, funct3: u32, rs1: u32, imm: i32) -> u32 {
+    (((imm as u32) & 0xfff) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn enc_s(opcode: u32, funct3: u32, rs1: u32, rs2: u32, imm: i32) -> u32 {
+    let u = imm as u32;
+    let hi = (u >> 5) & 0x7f;
+    let lo = u & 0x1f;
+    (hi << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (lo << 7) | opcode
+}
+
+fn enc_b(opcode: u32, funct3: u32, rs1: u32, rs2: u32, imm: i32) -> u32 {
+    let u = imm as u32;
+    let b12 = (u >> 12) & 1;
+    let b10_5 = (u >> 5) & 0x3f;
+    let b4_1 = (u >> 1) & 0xf;
+    let b11 = (u >> 11) & 1;
+    (b12 << 31)
+        | (b10_5 << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (funct3 << 12)
+        | (b4_1 << 8)
+        | (b11 << 7)
+        | opcode
+}
+
+fn enc_u(opcode: u32, rd: u32, imm20: u32) -> u32 {
+    ((imm20 & 0xfffff) << 12) | (rd << 7) | opcode
+}
+
+fn enc_j(opcode: u32, rd: u32, imm: i32) -> u32 {
+    let u = imm as u32;
+    let b20 = (u >> 20) & 1;
+    let b10_1 = (u >> 1) & 0x3ff;
+    let b11 = (u >> 11) & 1;
+    let b19_12 = (u >> 12) & 0xff;
+    (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | (rd << 7) | opcode
+}
+
+pub fn encoded_byte_len(inst: &Instruction) -> usize {
+    match inst.mnemonic.as_str() {
+        "call" | "tail" => 8,
+        "li" => {
+            if let [_, Operand::Imm(v)] = inst.operands.as_slice() {
+                if (-2048..=2047).contains(v) {
+                    4
+                } else {
+                    8
+                }
+            } else {
+                4
+            }
+        }
+        _ => 4,
+    }
+}
+
+/// Encodes one RISC-V 64 instruction (or 2-word pseudo-instruction).
+pub fn encode_inst(
+    inst: &Instruction,
+    pc: usize,
+    labels: &HashMap<String, usize>,
+) -> Result<EncodedRvInst, AsmaError> {
+    let m = inst.mnemonic.as_str();
+    let ops = &inst.operands;
+    let span = inst.span;
+
+    // Zero-operand & pseudo instructions
+    match m {
+        "nop" if ops.is_empty() => return Ok(one(enc_i(0x13, 0, 0, 0, 0))),
+        "ret" if ops.is_empty() => return Ok(one(enc_i(0x67, 0, 0, 1, 0))),
+        "ecall" if ops.is_empty() => return Ok(one(0x0000_0073)),
+        "ebreak" if ops.is_empty() => return Ok(one(0x0010_0073)),
+        "fence" => return Ok(one(0x0ff0_000f)),
+        "mv" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_i(0x13, rn(rd), 0, rn(rs), 0)));
+            }
+        }
+        "not" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_i(0x13, rn(rd), 4, rn(rs), -1)));
+            }
+        }
+        "neg" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_r(0x33, rn(rd), 0, 0, rn(rs), 0x20)));
+            }
+        }
+        "negw" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_r(0x3b, rn(rd), 0, 0, rn(rs), 0x20)));
+            }
+        }
+        "seqz" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_i(0x13, rn(rd), 3, rn(rs), 1)));
+            }
+        }
+        "snez" => {
+            if let [Operand::Reg(rd), Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_r(0x33, rn(rd), 3, 0, rn(rs), 0)));
+            }
+        }
+        "li" => {
+            if let [Operand::Reg(rd), Operand::Imm(v)] = ops.as_slice() {
+                if (-2048..=2047).contains(v) {
+                    return Ok(one(enc_i(0x13, rn(rd), 0, 0, *v as i32)));
+                }
+                if (i32::MIN as i64..=i32::MAX as i64).contains(v) {
+                    let lo = (*v as i32) << 20 >> 20;
+                    let hi = ((*v as i32).wrapping_sub(lo)) >> 12;
+                    return Ok(EncodedRvInst {
+                        words: vec![
+                            enc_u(0x37, rn(rd), hi as u32),
+                            enc_i(0x1b, rn(rd), 0, rn(rd), lo),
+                        ],
+                        reloc: None,
+                    });
+                }
+                return Err(err("M1012", "li immediate exceeds signed 32-bit range", span));
+            }
+        }
+        "j" => {
+            if let [Operand::Label(lbl)] = ops.as_slice() {
+                let &target = labels.get(lbl).ok_or_else(|| {
+                    err("M1015", format!("undefined local label '{lbl}'"), span)
+                })?;
+                let delta = (target as i64 - pc as i64) as i32;
+                return Ok(one(enc_j(0x6f, 0, delta)));
+            }
+        }
+        "jr" => {
+            if let [Operand::Reg(rs)] = ops.as_slice() {
+                return Ok(one(enc_i(0x67, 0, 0, rn(rs), 0)));
+            }
+        }
+        "call" | "tail" => {
+            let sym_name = match ops.as_slice() {
+                [Operand::Symbol(sym)] => sym.name.clone(),
+                [Operand::Label(lbl)] => lbl.clone(),
+                _ => return Err(err("M1011", format!("{m} expects a @symbol or label"), span)),
+            };
+            let link_rd = if m == "call" { 1u32 } else { 0u32 };
+            let tmp_reg = if m == "call" { 1u32 } else { 6u32 };
+            return Ok(EncodedRvInst {
+                words: vec![
+                    enc_u(0x17, tmp_reg, 0),
+                    enc_i(0x67, link_rd, 0, tmp_reg, 0),
+                ],
+                reloc: Some(Relocation {
+                    offset: 0,
+                    symbol: sym_name,
+                    kind: RelocKind::RiscvCallPlt,
+                    addend: 0,
+                }),
+            });
+        }
+        _ => {}
+    }
+
+    // U-type: lui, auipc
+    if matches!(m, "lui" | "auipc") {
+        let opc = if m == "lui" { 0x37u32 } else { 0x17u32 };
+        match ops.as_slice() {
+            [Operand::Reg(rd), Operand::Imm(imm)] => {
+                return Ok(one(enc_u(opc, rn(rd), *imm as u32)));
+            }
+            [Operand::Reg(rd), Operand::Symbol(sym)] if m == "auipc" => {
+                return Ok(EncodedRvInst {
+                    words: vec![enc_u(0x17, rn(rd), 0)],
+                    reloc: Some(Relocation {
+                        offset: 0,
+                        symbol: sym.name.clone(),
+                        kind: RelocKind::RiscvPcrelHi20,
+                        addend: sym.addend,
+                    }),
+                });
+            }
+            _ => return Err(err("M1011", format!("invalid operands for {m}"), span)),
+        }
+    }
+
+    // JAL / JALR
+    if m == "jal" {
+        return match ops.as_slice() {
+            [Operand::Reg(rd), Operand::Label(lbl)] => {
+                let &target = labels.get(lbl).ok_or_else(|| {
+                    err("M1015", format!("undefined local label '{lbl}'"), span)
+                })?;
+                let delta = (target as i64 - pc as i64) as i32;
+                Ok(one(enc_j(0x6f, rn(rd), delta)))
+            }
+            [Operand::Label(lbl)] => {
+                let &target = labels.get(lbl).ok_or_else(|| {
+                    err("M1015", format!("undefined local label '{lbl}'"), span)
+                })?;
+                let delta = (target as i64 - pc as i64) as i32;
+                Ok(one(enc_j(0x6f, 1, delta)))
+            }
+            _ => Err(err("M1011", "invalid jal operands", span)),
+        };
+    }
+    if m == "jalr" {
+        return match ops.as_slice() {
+            [Operand::Reg(rd), Operand::Reg(rs1), Operand::Imm(imm)] => {
+                Ok(one(enc_i(0x67, rn(rd), 0, rn(rs1), *imm as i32)))
+            }
+            [Operand::Reg(rd), Operand::Mem(mem)] => {
+                let rs1 = mem.base.as_ref().ok_or_else(|| err("M1011", "jalr needs base reg", span))?;
+                Ok(one(enc_i(0x67, rn(rd), 0, rn(rs1), mem.disp as i32)))
+            }
+            [Operand::Reg(rs1)] => Ok(one(enc_i(0x67, 1, 0, rn(rs1), 0))),
+            _ => Err(err("M1011", "invalid jalr operands", span)),
+        };
+    }
+
+    // B-type branches
+    if let Some(f3) = match m {
+        "beq" => Some(0u32),
+        "bne" => Some(1),
+        "blt" => Some(4),
+        "bge" => Some(5),
+        "bltu" => Some(6),
+        "bgeu" => Some(7),
+        _ => None,
+    } {
+        if let [Operand::Reg(rs1), Operand::Reg(rs2), Operand::Label(lbl)] = ops.as_slice() {
+            let &target = labels.get(lbl).ok_or_else(|| {
+                err("M1015", format!("undefined local label '{lbl}'"), span)
+            })?;
+            let delta = (target as i64 - pc as i64) as i32;
+            if !(-4096..=4094).contains(&delta) || (delta & 1) != 0 {
+                return Err(err("M1012", "RISC-V branch displacement out of 13-bit range", span));
+            }
+            return Ok(one(enc_b(0x63, f3, rn(rs1), rn(rs2), delta)));
+        }
+        return Err(err("M1011", format!("{m} expects (rs1, rs2, label)"), span));
+    }
+
+    // Loads (I-type)
+    if let Some((opc, f3)) = match m {
+        "lb" => Some((0x03u32, 0u32)),
+        "lh" => Some((0x03, 1)),
+        "lw" => Some((0x03, 2)),
+        "ld" => Some((0x03, 3)),
+        "lbu" => Some((0x03, 4)),
+        "lhu" => Some((0x03, 5)),
+        "lwu" => Some((0x03, 6)),
+        "flw" => Some((0x07, 2)),
+        "fld" => Some((0x07, 3)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Mem(mem)] = ops.as_slice() {
+            let base = mem.base.as_ref().ok_or_else(|| err("M1011", "load requires base reg", span))?;
+            if !(-2048..=2047).contains(&mem.disp) {
+                return Err(err("M1012", "load offset out of signed 12-bit range", span));
+            }
+            return Ok(one(enc_i(opc, rn(rd), f3, rn(base), mem.disp as i32)));
+        }
+        return Err(err("M1011", format!("{m} expects (rd, offset(base))"), span));
+    }
+
+    // Stores (S-type)
+    if let Some((opc, f3)) = match m {
+        "sb" => Some((0x23u32, 0u32)),
+        "sh" => Some((0x23, 1)),
+        "sw" => Some((0x23, 2)),
+        "sd" => Some((0x23, 3)),
+        "fsw" => Some((0x27, 2)),
+        "fsd" => Some((0x27, 3)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rs2), Operand::Mem(mem)] = ops.as_slice() {
+            let base = mem.base.as_ref().ok_or_else(|| err("M1011", "store requires base reg", span))?;
+            if !(-2048..=2047).contains(&mem.disp) {
+                return Err(err("M1012", "store offset out of signed 12-bit range", span));
+            }
+            return Ok(one(enc_s(opc, f3, rn(base), rn(rs2), mem.disp as i32)));
+        }
+        return Err(err("M1011", format!("{m} expects (rs2, offset(base))"), span));
+    }
+
+    // Immediate ALU (I-type & shifts)
+    if let Some((opc, f3)) = match m {
+        "addi" => Some((0x13u32, 0u32)),
+        "slti" => Some((0x13, 2)),
+        "sltiu" => Some((0x13, 3)),
+        "xori" => Some((0x13, 4)),
+        "ori" => Some((0x13, 6)),
+        "andi" => Some((0x13, 7)),
+        "addiw" => Some((0x1b, 0)),
+        _ => None,
+    } {
+        match ops.as_slice() {
+            [Operand::Reg(rd), Operand::Reg(rs1), Operand::Imm(imm)] => {
+                if !(-2048..=2047).contains(imm) {
+                    return Err(err("M1012", format!("{m} immediate {imm} out of 12-bit signed range"), span));
+                }
+                return Ok(one(enc_i(opc, rn(rd), f3, rn(rs1), *imm as i32)));
+            }
+            [Operand::Reg(rd), Operand::Reg(rs1), Operand::Symbol(sym)]
+                if m == "addi" && sym.modifier == RelocModifier::PcrelLo =>
+            {
+                return Ok(EncodedRvInst {
+                    words: vec![enc_i(0x13, rn(rd), 0, rn(rs1), 0)],
+                    reloc: Some(Relocation {
+                        offset: 0,
+                        symbol: sym.name.clone(),
+                        kind: RelocKind::RiscvPcrelLo12I,
+                        addend: sym.addend,
+                    }),
+                });
+            }
+            _ => return Err(err("M1011", format!("invalid operands for {m}"), span)),
+        }
+    }
+
+    if let Some((opc, f3, hi)) = match m {
+        "slli" => Some((0x13u32, 1u32, 0x00u32)),
+        "srli" => Some((0x13, 5, 0x00)),
+        "srai" => Some((0x13, 5, 0x10)),
+        "slliw" => Some((0x1b, 1, 0x00)),
+        "srliw" => Some((0x1b, 5, 0x00)),
+        "sraiw" => Some((0x1b, 5, 0x20)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1), Operand::Imm(shamt)] = ops.as_slice() {
+            let is_w = opc == 0x1b;
+            let imm = if is_w {
+                ((hi << 5) | ((*shamt as u32) & 0x1f)) as i32
+            } else {
+                ((hi << 6) | ((*shamt as u32) & 0x3f)) as i32
+            };
+            return Ok(one(enc_i(opc, rn(rd), f3, rn(rs1), imm)));
+        }
+        return Err(err("M1011", format!("{m} expects (rd, rs1, shamt)"), span));
+    }
+
+    // R-type RV64I / RV64M / Zbb
+    if let Some((opc, f3, f7)) = match m {
+        "add" => Some((0x33u32, 0u32, 0x00u32)),
+        "sub" => Some((0x33, 0, 0x20)),
+        "sll" => Some((0x33, 1, 0x00)),
+        "slt" => Some((0x33, 2, 0x00)),
+        "sltu" => Some((0x33, 3, 0x00)),
+        "xor" => Some((0x33, 4, 0x00)),
+        "srl" => Some((0x33, 5, 0x00)),
+        "sra" => Some((0x33, 5, 0x20)),
+        "or" => Some((0x33, 6, 0x00)),
+        "and" => Some((0x33, 7, 0x00)),
+        "addw" => Some((0x3b, 0, 0x00)),
+        "subw" => Some((0x3b, 0, 0x20)),
+        "sllw" => Some((0x3b, 1, 0x00)),
+        "srlw" => Some((0x3b, 5, 0x00)),
+        "sraw" => Some((0x3b, 5, 0x20)),
+        "mul" => Some((0x33, 0, 0x01)),
+        "mulh" => Some((0x33, 1, 0x01)),
+        "mulhsu" => Some((0x33, 2, 0x01)),
+        "mulhu" => Some((0x33, 3, 0x01)),
+        "div" => Some((0x33, 4, 0x01)),
+        "divu" => Some((0x33, 5, 0x01)),
+        "rem" => Some((0x33, 6, 0x01)),
+        "remu" => Some((0x33, 7, 0x01)),
+        "mulw" => Some((0x3b, 0, 0x01)),
+        "divw" => Some((0x3b, 4, 0x01)),
+        "divuw" => Some((0x3b, 5, 0x01)),
+        "remw" => Some((0x3b, 6, 0x01)),
+        "remuw" => Some((0x3b, 7, 0x01)),
+        "rol" => Some((0x33, 1, 0x30)),
+        "ror" => Some((0x33, 5, 0x30)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1), Operand::Reg(rs2)] = ops.as_slice() {
+            return Ok(one(enc_r(opc, rn(rd), f3, rn(rs1), rn(rs2), f7)));
+        }
+        return Err(err("M1011", format!("{m} expects (rd, rs1, rs2)"), span));
+    }
+
+    // Zbb unary bit ops: clz, ctz, cpop, rev8, orc.b
+    if let Some((f3, imm)) = match m {
+        "clz" => Some((1u32, 0x600i32)),
+        "ctz" => Some((1, 0x601)),
+        "cpop" => Some((1, 0x602)),
+        "rev8" => Some((5, 0x6b8)),
+        "orc.b" => Some((5, 0x287)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1)] = ops.as_slice() {
+            return Ok(one(enc_i(0x13, rn(rd), f3, rn(rs1), imm)));
+        }
+        return Err(err("M1011", format!("{m} expects (rd, rs1)"), span));
+    }
+
+    // RV64A atomics (lr, sc, amo*)
+    if let Some(w) = try_encode_atomic(m, ops, span)? {
+        return Ok(one(w));
+    }
+
+    // RV64F / RV64D scalar FP
+    if let Some(w) = try_encode_fp(m, ops, span)? {
+        return Ok(one(w));
+    }
+
+    Err(err("M1009", format!("unsupported RISC-V 64 instruction '{m}'"), span))
+}
+
+fn try_encode_atomic(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
+    let (base_mnem, aq, rl) = if let Some(s) = m.strip_suffix(".aqrl") {
+        (s, 1u32, 1u32)
+    } else if let Some(s) = m.strip_suffix(".aq") {
+        (s, 1, 0)
+    } else if let Some(s) = m.strip_suffix(".rl") {
+        (s, 0, 1)
+    } else {
+        (m, 0, 0)
+    };
+    let (op_name, f3) = if let Some(s) = base_mnem.strip_suffix(".d") {
+        (s, 3u32)
+    } else if let Some(s) = base_mnem.strip_suffix(".w") {
+        (s, 2u32)
+    } else {
+        return Ok(None);
+    };
+    let f5 = match op_name {
+        "lr" => 0x02u32,
+        "sc" => 0x03,
+        "amoswap" => 0x01,
+        "amoadd" => 0x00,
+        "amoxor" => 0x04,
+        "amoand" => 0x0c,
+        "amoor" => 0x08,
+        "amomin" => 0x10,
+        "amomax" => 0x14,
+        "amominu" => 0x18,
+        "amomaxu" => 0x1c,
+        _ => return Ok(None),
+    };
+    let f7 = (f5 << 2) | (aq << 1) | rl;
+    if op_name == "lr" {
+        if let [Operand::Reg(rd), Operand::Mem(mem)] = ops {
+            let rs1 = mem.base.as_ref().ok_or_else(|| err("M1011", "lr needs (rs1)", span))?;
+            return Ok(Some(enc_r(0x2f, rn(rd), f3, rn(rs1), 0, f7)));
+        }
+        return Err(err("M1011", "lr expects (rd, 0(rs1))", span));
+    }
+    if let [Operand::Reg(rd), Operand::Reg(rs2), Operand::Mem(mem)] = ops {
+        let rs1 = mem.base.as_ref().ok_or_else(|| err("M1011", "atomic needs (rs1)", span))?;
+        return Ok(Some(enc_r(0x2f, rn(rd), f3, rn(rs1), rn(rs2), f7)));
+    }
+    Err(err("M1011", format!("{m} expects (rd, rs2, 0(rs1))"), span))
+}
+
+fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
+    if let Some((f7, f3)) = match m {
+        "fadd.s" => Some((0x00u32, 7u32)),
+        "fsub.s" => Some((0x04, 7)),
+        "fmul.s" => Some((0x08, 7)),
+        "fdiv.s" => Some((0x0c, 7)),
+        "fadd.d" => Some((0x01, 7)),
+        "fsub.d" => Some((0x05, 7)),
+        "fmul.d" => Some((0x09, 7)),
+        "fdiv.d" => Some((0x0d, 7)),
+        "feq.d" => Some((0x51, 2)),
+        "flt.d" => Some((0x51, 1)),
+        "fle.d" => Some((0x51, 0)),
+        "feq.s" => Some((0x50, 2)),
+        "flt.s" => Some((0x50, 1)),
+        "fle.s" => Some((0x50, 0)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1), Operand::Reg(rs2)] = ops {
+            return Ok(Some(enc_r(0x53, rn(rd), f3, rn(rs1), rn(rs2), f7)));
+        }
+        return Err(err("M1011", format!("{m} expects 3 register operands"), span));
+    }
+    if let Some((f7, rs2, f3)) = match m {
+        "fsqrt.s" => Some((0x2cu32, 0u32, 7u32)),
+        "fsqrt.d" => Some((0x2d, 0, 7)),
+        "fmv.x.d" => Some((0x71, 0, 0)),
+        "fmv.d.x" => Some((0x79, 0, 0)),
+        "fcvt.d.l" => Some((0x69, 2, 7)),
+        "fcvt.l.d" => Some((0x61, 2, 7)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1)] = ops {
+            return Ok(Some(enc_r(0x53, rn(rd), f3, rn(rs1), rs2, f7)));
+        }
+        return Err(err("M1011", format!("{m} expects 2 register operands"), span));
+    }
+    Ok(None)
+}
+
+fn one(w: u32) -> EncodedRvInst {
+    EncodedRvInst {
+        words: vec![w],
+        reloc: None,
+    }
+}

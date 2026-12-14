@@ -1,0 +1,114 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Span {
+    pub line: u32,
+    pub column: u32,
+    pub offset: usize,
+    pub len: usize,
+}
+
+impl Span {
+    pub const fn new(line: u32, column: u32, offset: usize, len: usize) -> Self {
+        Self {
+            line,
+            column,
+            offset,
+            len,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagSeverity {
+    Error,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsmaDiag {
+    pub code: String,
+    pub severity: DiagSeverity,
+    pub message: String,
+    pub span: Option<Span>,
+    pub hint: Option<String>,
+}
+
+impl AsmaDiag {
+    pub fn error(code: impl Into<String>, message: impl Into<String>, span: Option<Span>) -> Self {
+        Self {
+            code: code.into(),
+            severity: DiagSeverity::Error,
+            message: message.into(),
+            span,
+            hint: None,
+        }
+    }
+
+    pub fn warning(code: impl Into<String>, message: impl Into<String>, span: Option<Span>) -> Self {
+        Self {
+            code: code.into(),
+            severity: DiagSeverity::Warning,
+            message: message.into(),
+            span,
+            hint: None,
+        }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+impl fmt::Display for AsmaDiag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(span) = self.span {
+            write!(
+                f,
+                "[{}] line {}:{}: {}",
+                self.code, span.line, span.column, self.message
+            )?;
+        } else {
+            write!(f, "[{}] {}", self.code, self.message)?;
+        }
+        if let Some(hint) = &self.hint {
+            write!(f, " (hint: {hint})")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum AsmaError {
+    #[error("{}", format_diags(.0))]
+    Diagnostics(Vec<AsmaDiag>),
+    #[error("object error: {0}")]
+    Object(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl AsmaError {
+    pub fn single(diag: AsmaDiag) -> Self {
+        Self::Diagnostics(vec![diag])
+    }
+
+    pub fn diagnostics(&self) -> &[AsmaDiag] {
+        match self {
+            Self::Diagnostics(diags) => diags,
+            _ => &[],
+        }
+    }
+}
+
+fn format_diags(diags: &[AsmaDiag]) -> String {
+    diags
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
