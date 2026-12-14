@@ -131,6 +131,20 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             ))
         }
         0x03 | 0x07 => {
+            if opc == 0x07 && f3 == 7 {
+                return Ok(Instruction::new(
+                    Arch::Riscv64,
+                    "vle64.v",
+                    vec![
+                        Operand::Reg(crate::arch::riscv64::regs::vreg(rd)),
+                        Operand::Mem(MemAddr {
+                            base: Some(gpr(rs1)),
+                            disp: 0,
+                            ..MemAddr::default()
+                        }),
+                    ],
+                ));
+            }
             let imm = sext(w >> 20, 12);
             let (mnem, dst) = if opc == 0x07 {
                 (if f3 == 2 { "flw" } else { "fld" }, fpr(rd))
@@ -161,6 +175,20 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             ))
         }
         0x23 | 0x27 => {
+            if opc == 0x27 && f3 == 7 {
+                return Ok(Instruction::new(
+                    Arch::Riscv64,
+                    "vse64.v",
+                    vec![
+                        Operand::Reg(crate::arch::riscv64::regs::vreg(rd)),
+                        Operand::Mem(MemAddr {
+                            base: Some(gpr(rs1)),
+                            disp: 0,
+                            ..MemAddr::default()
+                        }),
+                    ],
+                ));
+            }
             let imm = sext(((w >> 25) << 5) | ((w >> 7) & 0x1f), 12);
             let (mnem, src) = if opc == 0x27 {
                 (if f3 == 2 { "fsw" } else { "fsd" }, fpr(rs2))
@@ -419,6 +447,84 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             } else {
                 Ok(Instruction::new(Arch::Riscv64, "ebreak", vec![]))
             }
+        }
+        0x43 | 0x47 | 0x4f => {
+            let fmt = (w >> 25) & 3;
+            let rs3 = ((w >> 27) & 31) as u8;
+            let mnem = match (opc, fmt) {
+                (0x43, 0) => "fmadd.s",
+                (0x47, 0) => "fmsub.s",
+                (0x4f, 0) => "fnmadd.s",
+                (0x43, 1) => "fmadd.d",
+                (0x47, 1) => "fmsub.d",
+                _ => "fnmadd.d",
+            };
+            Ok(Instruction::new(
+                Arch::Riscv64,
+                mnem,
+                vec![
+                    Operand::Reg(fpr(rd)),
+                    Operand::Reg(fpr(rs1)),
+                    Operand::Reg(fpr(rs2)),
+                    Operand::Reg(fpr(rs3)),
+                ],
+            ))
+        }
+        0x57 => {
+            let vr = crate::arch::riscv64::regs::vreg;
+            if f3 == 7 && (w >> 31) == 0 {
+                let vtype = (w >> 20) & 0x7ff;
+                let sew = match (vtype >> 3) & 7 {
+                    0 => "e8",
+                    1 => "e16",
+                    2 => "e32",
+                    _ => "e64",
+                };
+                let lmul = match vtype & 7 {
+                    1 => "m2",
+                    2 => "m4",
+                    3 => "m8",
+                    _ => "m1",
+                };
+                let mut ops = vec![
+                    Operand::Reg(gpr(rd)),
+                    Operand::Reg(gpr(rs1)),
+                    Operand::Label(sew.to_string()),
+                    Operand::Label(lmul.to_string()),
+                ];
+                if (vtype & (1 << 6)) != 0 {
+                    ops.push(Operand::Label("ta".to_string()));
+                }
+                if (vtype & (1 << 7)) != 0 {
+                    ops.push(Operand::Label("ma".to_string()));
+                }
+                return Ok(Instruction::new(Arch::Riscv64, "vsetvli", ops));
+            }
+            let f6 = (w >> 26) & 0x3f;
+            if f3 == 5 && f6 == 0x17 {
+                return Ok(Instruction::new(
+                    Arch::Riscv64,
+                    "vfmv.v.f",
+                    vec![Operand::Reg(vr(rd)), Operand::Reg(fpr(rs1))],
+                ));
+            }
+            if f3 == 1 && f6 == 0x10 {
+                return Ok(Instruction::new(
+                    Arch::Riscv64,
+                    "vfmv.f.s",
+                    vec![Operand::Reg(fpr(rd)), Operand::Reg(vr(rs2))],
+                ));
+            }
+            if f3 == 1 {
+                return match f6 {
+                    0x00 => Ok(Instruction::new(Arch::Riscv64, "vfadd.vv", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(vr(rs1))])),
+                    0x01 => Ok(Instruction::new(Arch::Riscv64, "vfredusum.vs", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(vr(rs1))])),
+                    0x24 => Ok(Instruction::new(Arch::Riscv64, "vfmul.vv", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(vr(rs1))])),
+                    0x2c => Ok(Instruction::new(Arch::Riscv64, "vfmacc.vv", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs1)), Operand::Reg(vr(rs2))])),
+                    _ => Err(AsmaError::single(AsmaDiag::error("M1021", format!("unknown RVV instruction 0x{w:08x} at 0x{pc:x}"), None))),
+                };
+            }
+            Err(AsmaError::single(AsmaDiag::error("M1021", format!("unknown RVV instruction 0x{w:08x} at 0x{pc:x}"), None)))
         }
         _ => Err(AsmaError::single(AsmaDiag::error(
             "M1021",

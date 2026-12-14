@@ -895,6 +895,9 @@ pub fn encode_inst(
     }
 
     // Scalar & packed SSE2 / SSE4.2 / crypto basics
+    if let Some(res) = super::vex::try_encode_vex(m, ops, span, &mut out)? {
+        return Ok(res);
+    }
     if let Some(res) = try_encode_sse(m, ops, span, &mut out)? {
         return Ok(res);
     }
@@ -1356,7 +1359,7 @@ fn try_encode_sse(
     Ok(None)
 }
 
-fn modrm(md: u8, reg: u8, rm: u8) -> u8 {
+pub(super) fn modrm(md: u8, reg: u8, rm: u8) -> u8 {
     ((md & 3) << 6) | ((reg & 7) << 3) | (rm & 7)
 }
 
@@ -1432,7 +1435,7 @@ fn emit_rex_mem(
     emit_rex_rm(out, w, reg, mem.base.as_ref(), mem.index.as_ref(), span)
 }
 
-fn emit_mem_operands(
+pub(super) fn emit_mem_operands(
     out: &mut Vec<u8>,
     reg_field: u8,
     mem: &MemAddr,
@@ -1517,7 +1520,7 @@ fn emit_mem_operands(
     }
 }
 
-fn done(bytes: Vec<u8>, reloc: Option<Relocation>, branch_fixup: Option<BranchFixup>) -> EncodedInst {
+pub(super) fn done(bytes: Vec<u8>, reloc: Option<Relocation>, branch_fixup: Option<BranchFixup>) -> EncodedInst {
     EncodedInst {
         bytes,
         reloc,

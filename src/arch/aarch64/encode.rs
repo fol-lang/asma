@@ -377,6 +377,18 @@ pub fn encode_inst(
         }
     }
 
+    // NEON 128-bit vector eor (eor vd.16b, vn.16b, vm.16b)
+    if m == "eor" {
+        if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
+            if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                let q = u32::from(rd.arrangement.as_deref() != Some("8b"));
+                return Ok(word(
+                    (q << 30) | 0x2e20_1c00 | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                ));
+            }
+        }
+    }
+
     // Logical: and, ands, orr, eor, bic, orn, eon, tst, mvn
     if matches!(m, "and" | "ands" | "orr" | "eor" | "bic" | "orn" | "eon" | "tst" | "mvn") {
         let (opc, n_inv, rd, rn, rhs) = match m {
@@ -583,13 +595,13 @@ pub fn encode_inst(
                 "ldrh" => (1, 1, 2),
                 "ldrsw" => (2, 2, 4),
                 "str" => {
-                    if rt.class == RegClass::Fp {
+                    if matches!(rt.class, RegClass::Fp | RegClass::Vec) {
                         return encode_fp_ldst(rt, base, mem.disp, false, span);
                     }
                     if rt.width == 64 { (3, 0, 8) } else { (2, 0, 4) }
                 }
                 "ldr" => {
-                    if rt.class == RegClass::Fp {
+                    if matches!(rt.class, RegClass::Fp | RegClass::Vec) {
                         return encode_fp_ldst(rt, base, mem.disp, true, span);
                     }
                     if rt.width == 64 { (3, 1, 8) } else { (2, 1, 4) }
@@ -731,12 +743,17 @@ fn encode_fp_ldst(
     is_load: bool,
     span: Option<Span>,
 ) -> Result<EncodedArmInst, AsmaError> {
-    let (size, scale) = if rt.width == 64 { (3u32, 8i64) } else { (2u32, 4i64) };
+    let (size, scale, opc) = if rt.width == 128 {
+        (0u32, 16i64, if is_load { 3u32 } else { 2u32 })
+    } else if rt.width == 64 {
+        (3u32, 8i64, u32::from(is_load))
+    } else {
+        (2u32, 4i64, u32::from(is_load))
+    };
     if disp < 0 || disp % scale != 0 || (disp / scale) > 0xfff {
-        return Err(err("M1012", "FP load/store offset out of range", span));
+        return Err(err("M1012", "FP/SIMD load/store offset out of range", span));
     }
     let imm12 = (disp / scale) as u32;
-    let opc = u32::from(is_load);
     Ok(word(
         (size << 30) | 0x3d00_0000 | (opc << 22) | (imm12 << 10) | (rnum(base) << 5) | rnum(rt),
     ))
@@ -744,9 +761,28 @@ fn encode_fp_ldst(
 
 fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
     match m {
-        "fadd" | "fsub" | "fmul" | "fdiv" => {
+        "fadd" | "fsub" | "fmul" | "fdiv" | "fmla" | "fmls" => {
             if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
-                if rd.class == RegClass::Fp && rn.class == RegClass::Fp && rm.class == RegClass::Fp {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                    let sz = u32::from(rd.arrangement.as_deref() == Some("2d"));
+                    let base = match m {
+                        "fadd" => 0x4e20_d400u32,
+                        "fsub" => 0x4ea0_d400,
+                        "fmul" => 0x6e20_dc00,
+                        "fdiv" => 0x6e20_fc00,
+                        "fmla" => 0x4e20_cc00,
+                        "fmls" => 0x4ea0_cc00,
+                        _ => unreachable!(),
+                    };
+                    return Ok(Some(
+                        base | (sz << 22) | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+                if rd.class == RegClass::Fp
+                    && rn.class == RegClass::Fp
+                    && rm.class == RegClass::Fp
+                    && matches!(m, "fadd" | "fsub" | "fmul" | "fdiv")
+                {
                     let ftype = u32::from(rd.width == 64);
                     let opc = match m {
                         "fmul" => 0u32,
@@ -764,7 +800,15 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
                     ));
                 }
             }
-            return Err(err("M1011", format!("invalid FP operands for {m}"), span));
+            return Err(err("M1011", format!("invalid FP/NEON operands for {m}"), span));
+        }
+        "faddp" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Vec && rd.width == 64 {
+                    return Ok(Some(0x7e70_d800 | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", "faddp expects (d_reg, v_reg.2d)", span));
         }
         "fsqrt" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {

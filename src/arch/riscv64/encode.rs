@@ -527,7 +527,91 @@ fn try_encode_atomic(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Opt
     Err(err("M1011", format!("{m} expects (rd, rs2, 0(rs1))"), span))
 }
 
+fn enc_r4(opc: u32, rd: u32, f3: u32, rs1: u32, rs2: u32, rs3: u32, fmt: u32) -> u32 {
+    (rs3 << 27) | (fmt << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | opc
+}
+
 fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
+    // Scalar FP FMA (R4-type)
+    if let Some((opc, fmt)) = match m {
+        "fmadd.s" => Some((0x43u32, 0u32)),
+        "fmsub.s" => Some((0x47, 0)),
+        "fnmadd.s" => Some((0x4f, 0)),
+        "fmadd.d" => Some((0x43, 1)),
+        "fmsub.d" => Some((0x47, 1)),
+        "fnmadd.d" => Some((0x4f, 1)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1), Operand::Reg(rs2), Operand::Reg(rs3)] = ops {
+            return Ok(Some(enc_r4(opc, rn(rd), 7, rn(rs1), rn(rs2), rn(rs3), fmt)));
+        }
+        return Err(err("M1011", format!("{m} expects 4 FP register operands"), span));
+    }
+
+    // RVV 1.0 core: vsetvli, vle64.v, vse64.v, vfadd.vv, vfmul.vv, vfmacc.vv, vfredusum.vs, vfmv.v.f, vfmv.f.s
+    if m == "vsetvli" {
+        if ops.len() >= 3 {
+            if let (Operand::Reg(rd), Operand::Reg(rs1)) = (&ops[0], &ops[1]) {
+                let mut vtype = 0u32;
+                for op in &ops[2..] {
+                    match op {
+                        Operand::Imm(v) => vtype |= (*v as u32) & 0x7ff,
+                        Operand::Label(lbl) => match lbl.to_ascii_lowercase().as_str() {
+                            "e8" => vtype |= 0 << 3,
+                            "e16" => vtype |= 1 << 3,
+                            "e32" => vtype |= 2 << 3,
+                            "e64" => vtype |= 3 << 3,
+                            "m1" => vtype |= 0,
+                            "m2" => vtype |= 1,
+                            "m4" => vtype |= 2,
+                            "m8" => vtype |= 3,
+                            "ta" => vtype |= 1 << 6,
+                            "ma" => vtype |= 1 << 7,
+                            "tu" | "mu" => {}
+                            other => return Err(err("M1011", format!("unknown vsetvli flag '{other}'"), span)),
+                        },
+                        _ => return Err(err("M1011", "invalid vsetvli vtype operand", span)),
+                    }
+                }
+                return Ok(Some((vtype << 20) | (rn(rs1) << 15) | (7 << 12) | (rn(rd) << 7) | 0x57));
+            }
+        }
+        return Err(err("M1011", "vsetvli expects (rd, rs1, e64, m1, ...)", span));
+    }
+    if matches!(m, "vle64.v" | "vse64.v") {
+        if let [Operand::Reg(vd), Operand::Mem(mem)] = ops {
+            let base = mem.base.as_ref().ok_or_else(|| err("M1011", format!("{m} needs (rs1)"), span))?;
+            let opc = if m == "vle64.v" { 0x07u32 } else { 0x27u32 };
+            return Ok(Some(0x0200_7000 | (rn(base) << 15) | (rn(vd) << 7) | opc));
+        }
+        return Err(err("M1011", format!("{m} expects (vreg, (base))"), span));
+    }
+    if let Some((f6, swap_src)) = match m {
+        "vfadd.vv" => Some((0x00u32, false)),
+        "vfredusum.vs" => Some((0x01, false)),
+        "vfmul.vv" => Some((0x24, false)),
+        "vfmacc.vv" => Some((0x2c, true)),
+        _ => None,
+    } {
+        if let [Operand::Reg(vd), Operand::Reg(a), Operand::Reg(b)] = ops {
+            let (vs2, vs1) = if swap_src { (rn(b), rn(a)) } else { (rn(a), rn(b)) };
+            return Ok(Some((f6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (1 << 12) | (rn(vd) << 7) | 0x57));
+        }
+        return Err(err("M1011", format!("{m} expects 3 vector registers"), span));
+    }
+    if m == "vfmv.v.f" {
+        if let [Operand::Reg(vd), Operand::Reg(fs1)] = ops {
+            return Ok(Some((0x17 << 26) | (1 << 25) | (rn(fs1) << 15) | (5 << 12) | (rn(vd) << 7) | 0x57));
+        }
+        return Err(err("M1011", "vfmv.v.f expects (vd, fs1)", span));
+    }
+    if m == "vfmv.f.s" {
+        if let [Operand::Reg(fd), Operand::Reg(vs2)] = ops {
+            return Ok(Some((0x10 << 26) | (1 << 25) | (rn(vs2) << 20) | (1 << 12) | (rn(fd) << 7) | 0x57));
+        }
+        return Err(err("M1011", "vfmv.f.s expects (fd, vs2)", span));
+    }
+
     if let Some((f7, f3)) = match m {
         "fadd.s" => Some((0x00u32, 7u32)),
         "fsub.s" => Some((0x04, 7)),

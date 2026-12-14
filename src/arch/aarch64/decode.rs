@@ -476,8 +476,19 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         let rt_id = (w & 31) as u8;
         let scale = 1i64 << size;
         if v == 1 {
-            let rt = if size == 3 { dreg(rt_id) } else { sreg(rt_id) };
-            let mnem = if opc == 1 { "ldr" } else { "str" };
+            let (rt, vscale, mnem) = if size == 0 && (opc == 2 || opc == 3) {
+                (
+                    crate::arch::aarch64::regs::qreg(rt_id),
+                    16i64,
+                    if opc == 3 { "ldr" } else { "str" },
+                )
+            } else {
+                (
+                    if size == 3 { dreg(rt_id) } else { sreg(rt_id) },
+                    scale,
+                    if opc == 1 { "ldr" } else { "str" },
+                )
+            };
             return Ok(Instruction::new(
                 Arch::Aarch64,
                 mnem,
@@ -485,7 +496,7 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                     Operand::Reg(rt),
                     Operand::Mem(MemAddr {
                         base: Some(rn),
-                        disp: imm12 * scale,
+                        disp: imm12 * vscale,
                         ..MemAddr::default()
                     }),
                 ],
@@ -601,6 +612,47 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Reg(rn)],
         ));
     }
+    // NEON 128-bit vector FP (fadd, fsub, fmul, fdiv, fmla, fmls, faddp, eor)
+    if (w & 0xffff_fc00) == 0x7e70_d800 {
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("2d"));
+        let rd = dreg((w & 31) as u8);
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "faddp",
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    if (w & 0xbfe0_fc00) == 0x2e20_1c00 {
+        let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "eor",
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+    if let Some(mnem) = match w & 0xffa0_fc00 {
+        0x4e20_d400 => Some("fadd"),
+        0x4ea0_d400 => Some("fsub"),
+        0x6e20_dc00 => Some("fmul"),
+        0x6e20_fc00 => Some("fdiv"),
+        0x4e20_cc00 => Some("fmla"),
+        0x4ea0_cc00 => Some("fmls"),
+        _ => None,
+    } {
+        let arr = if (w >> 22) & 1 != 0 { "2d" } else { "4s" };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+
     // Scalar FP data processing & fmov
     if (w & 0x7f20_0c00) == 0x1e20_0800 {
         let ftype = (w >> 22) & 3;

@@ -506,6 +506,7 @@ impl Parser {
                 }
                 Ok(Operand::Imm(val))
             }
+            TokenKind::LParen if arch == Arch::Riscv64 => self.parse_riscv_mem(arch, 0),
             TokenKind::LBracket => self.parse_bracket_mem(arch, None),
             TokenKind::Ident(ref s) => {
                 let lower = s.to_ascii_lowercase();

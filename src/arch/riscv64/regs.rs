@@ -26,6 +26,11 @@ pub fn fpr(id: u8) -> Reg {
     Reg::fp(Arch::Riscv64, idx as u8, 64, FPR_ABI[idx])
 }
 
+pub fn vreg(id: u8) -> Reg {
+    let idx = id & 31;
+    Reg::vec(Arch::Riscv64, idx, 128, None, format!("v{idx}"))
+}
+
 pub fn parse_reg(raw: &str) -> Option<Reg> {
     let s = raw.trim().to_ascii_lowercase();
     if s == "fp" {
@@ -48,6 +53,13 @@ pub fn parse_reg(raw: &str) -> Option<Reg> {
         if let Ok(id) = rest.parse::<u8>() {
             if id < 32 {
                 return Some(fpr(id));
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix('v') {
+        if let Ok(id) = rest.parse::<u8>() {
+            if id < 32 {
+                return Some(vreg(id));
             }
         }
     }

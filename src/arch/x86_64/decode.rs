@@ -1,5 +1,5 @@
 use crate::arch::x86_64::encode::cond_canonical_name;
-use crate::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm};
+use crate::arch::x86_64::regs::{gpr16, gpr32, gpr64, gpr8, xmm, ymm};
 use crate::diag::{AsmaDiag, AsmaError};
 use crate::ir::{Instruction, MemAddr, Operand, Reg};
 use crate::target::Arch;
@@ -18,12 +18,12 @@ pub fn disassemble_bytes(bytes: &[u8]) -> Result<Vec<Instruction>, AsmaError> {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Prefixes {
-    lock: bool,
-    op_size_66: bool,
-    rep_f3: bool,
-    repne_f2: bool,
-    rex: Option<u8>,
+pub(super) struct Prefixes {
+    pub(super) lock: bool,
+    pub(super) op_size_66: bool,
+    pub(super) rep_f3: bool,
+    pub(super) repne_f2: bool,
+    pub(super) rex: Option<u8>,
 }
 
 impl Prefixes {
@@ -113,6 +113,11 @@ fn decode_one(buf: &[u8], base_off: usize) -> Result<(Instruction, usize), AsmaE
 
     let op = buf[i];
     i += 1;
+
+    // 2-byte (`0xC5`) and 3-byte (`0xC4`) VEX prefix escape (AVX/AVX2/FMA3/BMI2/VAES)
+    if matches!(op, 0xc4 | 0xc5) && p.rex.is_none() && !p.op_size_66 && !p.rep_f3 && !p.repne_f2 {
+        return super::vex::decode_vex(buf, i, op, base_off);
+    }
 
     // 2-byte and 3-byte opcode escape (0x0f ...)
     if op == 0x0f {
@@ -752,7 +757,7 @@ fn decode_0f(
     }
 }
 
-fn decode_modrm(
+pub(super) fn decode_modrm(
     buf: &[u8],
     i: &mut usize,
     p: Prefixes,
@@ -768,7 +773,7 @@ fn decode_modrm(
 
     if md == 3 {
         let r = if rm_is_xmm {
-            xmm(rm_full)
+            if width == 256 { ymm(rm_full) } else { xmm(rm_full) }
         } else {
             make_gpr(rm_full, width, p.rex.is_some())
         };
@@ -836,7 +841,7 @@ fn alu_name(idx: u8) -> &'static str {
     }
 }
 
-fn read_u8(buf: &[u8], i: &mut usize, base_off: usize) -> Result<u8, AsmaError> {
+pub(super) fn read_u8(buf: &[u8], i: &mut usize, base_off: usize) -> Result<u8, AsmaError> {
     let b = *buf.get(*i).ok_or_else(|| {
         AsmaError::single(AsmaDiag::error(
             "M1020",

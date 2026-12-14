@@ -278,3 +278,100 @@ int main(void) {
 
     let _ = emit_object;
 }
+
+#[test]
+fn differential_oracle_x86_64_avx2_fma3_bmi2_vaes() {
+    let cases: &[&str] = &[
+        "vzeroupper",
+        "vzeroall",
+        "vmovupd ymm0, [rdi]",
+        "vmovupd ymm8, [rsi + rcx * 8 + 32]",
+        "vmovupd [rdi + 64], ymm3",
+        "vmovapd ymm1, ymm2",
+        "vmovups ymm4, [rdi]",
+        "vmovdqu ymm5, [rsi]",
+        "vmovdqa ymm6, ymm10",
+        "vbroadcastsd ymm0, xmm1",
+        "vbroadcastsd ymm9, [rdi + 8]",
+        "vextractf128 xmm0, ymm1, 1",
+        "vextractf128 xmm8, ymm12, 1",
+        "vinsertf128 ymm0, ymm1, xmm2, 1",
+        "vaddpd ymm0, ymm1, ymm2",
+        "vaddpd ymm8, ymm9, [rdi + 32]",
+        "vmulpd ymm3, ymm4, ymm5",
+        "vsubps ymm0, ymm1, ymm2",
+        "vdivsd xmm0, xmm1, xmm2",
+        "vxorpd ymm0, ymm0, ymm0",
+        "vxorpd ymm11, ymm11, ymm11",
+        "vandpd ymm2, ymm3, ymm4",
+        "vorpd ymm2, ymm3, ymm4",
+        "vpxor ymm0, ymm1, ymm2",
+        "vpaddq ymm0, ymm1, ymm2",
+        "vhaddpd ymm0, ymm1, ymm2",
+        "vunpckhpd xmm0, xmm1, xmm2",
+        "vfmadd231pd ymm0, ymm4, ymm5",
+        "vfmadd231pd ymm0, ymm4, [rsi + rcx * 8]",
+        "vfmadd231pd ymm10, ymm11, [r8 + r9 * 8 + 64]",
+        "vfmadd132pd ymm1, ymm2, ymm3",
+        "vfmadd213ps ymm1, ymm2, ymm3",
+        "vfmadd231sd xmm0, xmm1, xmm2",
+        "vfmsub231pd ymm0, ymm1, ymm2",
+        "vfnmadd231pd ymm0, ymm1, ymm2",
+        "vaesenc ymm0, ymm0, ymm1",
+        "vaesenc ymm8, ymm9, ymm10",
+        "vaesenclast ymm0, ymm0, ymm2",
+        "vaesdec xmm0, xmm1, xmm2",
+        "vaesdeclast ymm3, ymm4, ymm5",
+        "shrx rax, rdi, rcx",
+        "shlx r8, r9, r10",
+        "sarx eax, edi, ecx",
+        "pdep rax, rdi, rsi",
+        "pext r8, r9, r10",
+        "mulx r8, r9, rdi",
+        "rorx rax, rdi, 17",
+        "rorx r11, r12, 7",
+    ];
+
+    let mut body = String::from(".arch x86_64\n.abi sysv64\n.export fn vex_suite() -> void {\n");
+    for c in cases {
+        body.push_str("    ");
+        body.push_str(c);
+        body.push('\n');
+    }
+    body.push_str("    ret\n}\n");
+
+    let module = parse_module(&body).expect("parse VEX suite");
+    let assembled = assemble_module(&module).expect("assemble VEX suite");
+    let got_bytes = &assembled.sections[0].bytes;
+
+    let mut gas = String::new();
+    for c in cases {
+        gas.push_str("    ");
+        gas.push_str(c);
+        gas.push('\n');
+    }
+    gas.push_str("    ret\n");
+
+    let expected_bytes = clang_assemble_x86_text(&gas);
+    assert_eq!(
+        got_bytes, &expected_bytes,
+        "VEX bytes mismatch vs clang!\n  got: {:02x?}\n  exp: {:02x?}",
+        got_bytes, expected_bytes
+    );
+
+    let decoded = disassemble_bytes(got_bytes).expect("disassemble VEX bytes");
+    assert_eq!(decoded.len(), cases.len() + 1);
+    let mut rt_src = String::from(".arch x86_64\n.abi sysv64\n.export fn vex_rt() -> void {\n");
+    for inst in &decoded {
+        rt_src.push_str("    ");
+        rt_src.push_str(&asma::syntax::format_instruction(inst));
+        rt_src.push('\n');
+    }
+    rt_src.push_str("}\n");
+    let rt_mod = parse_module(&rt_src).expect("re-parse VEX");
+    let rt_asm = assemble_module(&rt_mod).expect("re-assemble VEX");
+    assert_eq!(
+        &rt_asm.sections[0].bytes, got_bytes,
+        "VEX roundtrip bytes diverged"
+    );
+}

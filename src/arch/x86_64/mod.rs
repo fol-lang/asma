@@ -1,6 +1,7 @@
 pub mod decode;
 pub mod encode;
 pub mod regs;
+pub mod vex;
 
 use crate::arch::InstEffects;
 use crate::diag::{AsmaDiag, AsmaError};
@@ -267,12 +268,37 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
     }
 
+    if matches!(m, "vzeroupper" | "vzeroall") {
+        return fx;
+    }
+    if m == "mulx" {
+        fx.reads.push(regs::gpr64(2));
+        if let Some(Operand::Reg(hi)) = ops.first() {
+            fx.writes.push(hi.clone());
+        }
+        if let Some(Operand::Reg(lo)) = ops.get(1) {
+            fx.writes.push(lo.clone());
+        }
+        if let Some(src) = ops.get(2) {
+            if let Operand::Reg(r) = src {
+                fx.reads.push(r.clone());
+            }
+            collect_mem_reads(src, &mut fx.reads);
+        }
+        return fx;
+    }
+
     // Standard 2-operand and 3-operand instructions
-    let reads_dst = !matches!(
-        m,
-        "mov" | "movzx" | "movsx" | "movsxd" | "lea" | "movss" | "movsd" | "movaps" | "movups"
-            | "movdqa" | "movdqu" | "movq" | "movd" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
-    ) && !m.starts_with("set");
+    let is_fma = m.starts_with("vfmadd") || m.starts_with("vfmsub") || m.starts_with("vfnmadd");
+    let is_non_dest_read_vex = (m.starts_with('v') && !is_fma)
+        || matches!(m, "shlx" | "shrx" | "sarx" | "pdep" | "pext" | "rorx");
+    let reads_dst = !is_non_dest_read_vex
+        && !matches!(
+            m,
+            "mov" | "movzx" | "movsx" | "movsxd" | "lea" | "movss" | "movsd" | "movaps" | "movups"
+                | "movdqa" | "movdqu" | "movq" | "movd" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
+        )
+        && !m.starts_with("set");
     let writes_dst = !matches!(m, "cmp" | "test" | "ucomiss" | "ucomisd" | "comiss" | "comisd");
 
     if let Some(dst) = ops.first() {
