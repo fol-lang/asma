@@ -297,6 +297,7 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
             m,
             "mov" | "movzx" | "movsx" | "movsxd" | "lea" | "movss" | "movsd" | "movaps" | "movups"
                 | "movdqa" | "movdqu" | "movq" | "movd" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
+                | "cvtss2sd" | "cvtsd2ss" | "cvtsi2sd" | "cvtsi2ss" | "cvttsd2si" | "cvttss2si"
         )
         && !m.starts_with("set");
     let writes_dst = !matches!(m, "cmp" | "test" | "ucomiss" | "ucomisd" | "comiss" | "comisd");

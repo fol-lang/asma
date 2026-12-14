@@ -674,6 +674,31 @@ fn decode_0f(
                 i,
             ));
         }
+        0x2a if p.rep_f3 || p.repne_f2 => {
+            let mnem = if p.repne_f2 { "cvtsi2sd" } else { "cvtsi2ss" };
+            let w = if p.rex_w() { 64 } else { 32 };
+            let (reg_id, mut rm_op) = decode_modrm(buf, &mut i, p, w, false, base_off)?;
+            attach_size_hint(&mut rm_op, w);
+            return Ok((
+                Instruction::new(Arch::X86_64, mnem, vec![Operand::Reg(xmm(reg_id)), rm_op]),
+                i,
+            ));
+        }
+        0x2c if p.rep_f3 || p.repne_f2 => {
+            let mnem = if p.repne_f2 { "cvttsd2si" } else { "cvttss2si" };
+            let dst_w = if p.rex_w() { 64 } else { 32 };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let dst = Operand::Reg(make_gpr(reg_id, dst_w, p.rex.is_some()));
+            return Ok((Instruction::new(Arch::X86_64, mnem, vec![dst, rm_op]), i));
+        }
+        0x5a if p.rep_f3 || p.repne_f2 => {
+            let mnem = if p.rep_f3 { "cvtss2sd" } else { "cvtsd2ss" };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            return Ok((
+                Instruction::new(Arch::X86_64, mnem, vec![Operand::Reg(xmm(reg_id)), rm_op]),
+                i,
+            ));
+        }
         0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x56 | 0x57
         | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x6f | 0x7c | 0x7f | 0xd4 | 0xdb | 0xeb | 0xef
         | 0xfa | 0xfb | 0xfe => {

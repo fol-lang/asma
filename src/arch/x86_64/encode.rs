@@ -1317,6 +1317,76 @@ fn try_encode_sse(
         }
     }
 
+    // SSE2 scalar FP <-> FP and INT <-> FP conversions
+    if let Some((prefix, op2, kind)) = match m {
+        "cvtss2sd" => Some((0xf3u8, 0x5au8, 0u8)),
+        "cvtsd2ss" => Some((0xf2, 0x5a, 0)),
+        "cvtsi2sd" => Some((0xf2, 0x2a, 1)),
+        "cvtsi2ss" => Some((0xf3, 0x2a, 1)),
+        "cvttsd2si" => Some((0xf2, 0x2c, 2)),
+        "cvttss2si" => Some((0xf3, 0x2c, 2)),
+        _ => None,
+    } {
+        match (kind, ops) {
+            (0, [Operand::Reg(dst), Operand::Reg(src)])
+                if dst.class == RegClass::Vec && src.class == RegClass::Vec =>
+            {
+                out.push(prefix);
+                emit_rex_rm(out, false, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, op2, modrm(3, dst.id, src.id)]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            (0, [Operand::Reg(dst), Operand::Mem(mem)]) if dst.class == RegClass::Vec => {
+                out.push(prefix);
+                emit_rex_mem(out, false, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, op2]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            (1, [Operand::Reg(dst), Operand::Reg(src)])
+                if dst.class == RegClass::Vec
+                    && src.class == RegClass::Gpr
+                    && matches!(src.width, 32 | 64) =>
+            {
+                out.push(prefix);
+                emit_rex_rm(out, src.width == 64, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, op2, modrm(3, dst.id, src.id)]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            (1, [Operand::Reg(dst), Operand::Mem(mem)]) if dst.class == RegClass::Vec => {
+                let w64 = mem.size_hint.unwrap_or(64) == 64;
+                out.push(prefix);
+                emit_rex_mem(out, w64, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, op2]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            (2, [Operand::Reg(dst), Operand::Reg(src)])
+                if dst.class == RegClass::Gpr
+                    && matches!(dst.width, 32 | 64)
+                    && src.class == RegClass::Vec =>
+            {
+                out.push(prefix);
+                emit_rex_rm(out, dst.width == 64, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, op2, modrm(3, dst.id, src.id)]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            (2, [Operand::Reg(dst), Operand::Mem(mem)])
+                if dst.class == RegClass::Gpr && matches!(dst.width, 32 | 64) =>
+            {
+                out.push(prefix);
+                emit_rex_mem(out, dst.width == 64, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, op2]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            _ => {}
+        }
+    }
+
     // crc32 (SSE4.2): r32/r/m{8,16,32} and r64/r/m{8,64}
     if m == "crc32" {
         match ops {

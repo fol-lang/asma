@@ -196,6 +196,16 @@ fn x86_64_crc32_and_aes_memory_forms_match_clang() {
         ("crc32 rax, qword ptr [rdi + rcx*8 + 16]", "crc32 rax, qword ptr [rdi + rcx*8 + 16]"),
         ("aesenc xmm0, [rdi + 16]", "aesenc xmm0, xmmword ptr [rdi + 16]"),
         ("aesenclast xmm15, [r12 + r13*8]", "aesenclast xmm15, xmmword ptr [r12 + r13*8]"),
+        ("cvtss2sd xmm0, xmm0", "cvtss2sd xmm0, xmm0"),
+        ("cvtss2sd xmm12, xmm3", "cvtss2sd xmm12, xmm3"),
+        ("cvtss2sd xmm0, [rdi + 4]", "cvtss2sd xmm0, dword ptr [rdi + 4]"),
+        ("cvtsd2ss xmm0, xmm1", "cvtsd2ss xmm0, xmm1"),
+        ("cvtsi2sd xmm0, eax", "cvtsi2sd xmm0, eax"),
+        ("cvtsi2sd xmm12, r13", "cvtsi2sd xmm12, r13"),
+        ("cvtsi2ss xmm1, rcx", "cvtsi2ss xmm1, rcx"),
+        ("cvttsd2si eax, xmm0", "cvttsd2si eax, xmm0"),
+        ("cvttsd2si r11, xmm12", "cvttsd2si r11, xmm12"),
+        ("cvttss2si rdx, xmm2", "cvttss2si rdx, xmm2"),
     ];
     for (asma_line, clang_line) in cases {
         let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n    {asma_line}\n}}\n");
