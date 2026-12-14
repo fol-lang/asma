@@ -715,6 +715,31 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         ));
     }
 
+    if (w & 0x7f3e_fc00) == 0x1e38_0000 {
+        let gpr64 = (w >> 31) != 0;
+        let fp64 = ((w >> 22) & 3) == 1;
+        let mnem = if ((w >> 16) & 1) == 0 { "fcvtzs" } else { "fcvtzu" };
+        let rn = if fp64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
+        let rd = gpr(w & 31, gpr64);
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    if (w & 0x7f3e_fc00) == 0x1e22_0000 {
+        let gpr64 = (w >> 31) != 0;
+        let fp64 = ((w >> 22) & 3) == 1;
+        let mnem = if ((w >> 16) & 1) == 0 { "scvtf" } else { "ucvtf" };
+        let rn = gpr((w >> 5) & 31, gpr64);
+        let rd = if fp64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+
     Err(AsmaError::single(AsmaDiag::error(
         "M1021",
         format!("unknown AArch64 instruction word 0x{w:08x} at offset 0x{pc:x}"),

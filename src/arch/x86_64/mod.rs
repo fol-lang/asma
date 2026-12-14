@@ -323,11 +323,17 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
         collect_mem_reads(src, &mut fx.reads);
     }
+    if m == "cmpxchg" {
+        fx.reads.push(regs::gpr64(0));
+        fx.writes.push(regs::gpr64(0));
+    }
     if matches!(
         m,
         "add" | "adc" | "sub" | "sbb" | "and" | "or" | "xor" | "cmp" | "test" | "neg" | "inc"
             | "dec" | "shl" | "shr" | "sar" | "rol" | "ror" | "imul" | "popcnt" | "lzcnt" | "tzcnt"
-            | "bsf" | "bsr" | "cmpxchg" | "xadd"
+            | "bsf" | "bsr" | "cmpxchg" | "xadd" | "bt" | "bts" | "btr" | "btc"
+            | "comiss" | "comisd" | "ucomiss" | "ucomisd" | "bzhi" | "blsi" | "blsmsk" | "blsr"
+            | "andn"
     ) {
         fx.clobbers_flags = true;
     }

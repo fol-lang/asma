@@ -1317,24 +1317,66 @@ fn try_encode_sse(
         }
     }
 
-    // crc32 (SSE4.2)
+    // crc32 (SSE4.2): r32/r/m{8,16,32} and r64/r/m{8,64}
     if m == "crc32" {
-        if let [Operand::Reg(dst), Operand::Reg(src)] = ops {
-            if !matches!(dst.width, 32 | 64) {
-                return Err(err("M1014", "crc32 destination must be 32-bit or 64-bit", span));
+        match ops {
+            [Operand::Reg(dst), Operand::Reg(src)] => {
+                if !matches!(dst.width, 32 | 64) {
+                    return Err(err("M1014", "crc32 destination must be 32-bit or 64-bit", span));
+                }
+                if (dst.width == 64 && !matches!(src.width, 8 | 64))
+                    || (dst.width == 32 && !matches!(src.width, 8 | 16 | 32))
+                {
+                    return Err(err(
+                        "M1014",
+                        format!("invalid crc32 operand widths ({}, {})", dst.width, src.width),
+                        span,
+                    ));
+                }
+                if src.width == 16 {
+                    out.push(0x66);
+                }
+                out.push(0xf2);
+                emit_rex_rm(out, dst.width == 64, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[
+                    0x0f,
+                    0x38,
+                    if src.width == 8 { 0xf0 } else { 0xf1 },
+                    modrm(3, dst.id, hw_reg_code(src)),
+                ]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
             }
-            out.push(0xf2);
-            if src.width == 16 {
-                out.push(0x66);
+            [Operand::Reg(dst), Operand::Mem(mem)] => {
+                if !matches!(dst.width, 32 | 64) {
+                    return Err(err("M1014", "crc32 destination must be 32-bit or 64-bit", span));
+                }
+                let src_w = mem.size_hint.ok_or_else(|| {
+                    err(
+                        "M1014",
+                        "crc32 memory operand requires explicit size (byte/word/dword/qword ptr)",
+                        span,
+                    )
+                })?;
+                if (dst.width == 64 && !matches!(src_w, 8 | 64))
+                    || (dst.width == 32 && !matches!(src_w, 8 | 16 | 32))
+                {
+                    return Err(err(
+                        "M1014",
+                        format!("invalid crc32 operand widths ({}, {})", dst.width, src_w),
+                        span,
+                    ));
+                }
+                if src_w == 16 {
+                    out.push(0x66);
+                }
+                out.push(0xf2);
+                emit_rex_mem(out, dst.width == 64, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, 0x38, if src_w == 8 { 0xf0 } else { 0xf1 }]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
             }
-            emit_rex_rm(out, dst.width == 64 && src.width == 64, Some(dst), Some(src), None, span)?;
-            out.extend_from_slice(&[
-                0x0f,
-                0x38,
-                if src.width == 8 { 0xf0 } else { 0xf1 },
-                modrm(3, dst.id, hw_reg_code(src)),
-            ]);
-            return Ok(Some(done(std::mem::take(out), None, None)));
+            _ => {}
         }
     }
 
@@ -1346,13 +1388,24 @@ fn try_encode_sse(
         "aesdeclast" => Some(0xdf),
         _ => None,
     } {
-        if let [Operand::Reg(dst), Operand::Reg(src)] = ops {
-            if dst.class == RegClass::Vec && src.class == RegClass::Vec {
+        match ops {
+            [Operand::Reg(dst), Operand::Reg(src)]
+                if dst.class == RegClass::Vec && src.class == RegClass::Vec =>
+            {
                 out.push(0x66);
                 emit_rex_rm(out, false, Some(dst), Some(src), None, span)?;
                 out.extend_from_slice(&[0x0f, 0x38, op3, modrm(3, dst.id, src.id)]);
                 return Ok(Some(done(std::mem::take(out), None, None)));
             }
+            [Operand::Reg(dst), Operand::Mem(mem)] if dst.class == RegClass::Vec => {
+                out.push(0x66);
+                emit_rex_mem(out, false, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, 0x38, op3]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            _ => {}
         }
     }
 

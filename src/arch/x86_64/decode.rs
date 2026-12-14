@@ -515,7 +515,8 @@ fn decode_0f(
                     } else {
                         32
                     };
-                    let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, src_w, false, base_off)?;
+                    let (reg_id, mut rm_op) = decode_modrm(buf, &mut i, p, src_w, false, base_off)?;
+                    attach_size_hint(&mut rm_op, src_w);
                     let dst = Operand::Reg(make_gpr(reg_id, dst_w, p.rex.is_some()));
                     return Ok((Instruction::new(Arch::X86_64, "crc32", vec![dst, rm_op]), i));
                 }

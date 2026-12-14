@@ -119,3 +119,266 @@ fn executes_assembled_riscv64_fib_on_qemu() {
     let exit_code = run_elf_under("qemu-riscv64", 243 /* EM_RISCV */, code);
     assert_eq!(exit_code, 55, "fib(10) on qemu-riscv64 should return 55");
 }
+
+/// Resolves intra-.text call relocations so multi-function static ELF binaries run directly on QEMU.
+fn link_intra_text(assembled: &asma::ir::AssembledModule) -> Vec<u8> {
+    let sec = &assembled.sections[0];
+    let mut bytes = sec.bytes.clone();
+    let sym_map: std::collections::HashMap<&str, u64> = sec
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.offset))
+        .collect();
+    for rel in &sec.relocations {
+        let target = *sym_map
+            .get(rel.symbol.as_str())
+            .unwrap_or_else(|| panic!("unresolved intra-text symbol '{}'", rel.symbol));
+        let off = rel.offset as usize;
+        let delta = (target as i64) + rel.addend - (rel.offset as i64);
+        match rel.kind {
+            asma::ir::RelocKind::Aarch64Call26 | asma::ir::RelocKind::Aarch64Jump26 => {
+                let mut w = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                let imm26 = ((delta >> 2) as u32) & 0x03ff_ffff;
+                w = (w & 0xfc00_0000) | imm26;
+                bytes[off..off + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            asma::ir::RelocKind::RiscvCallPlt => {
+                let lo = ((delta as i32) << 20) >> 20;
+                let hi = ((delta as i32).wrapping_sub(lo)) >> 12;
+                let mut w0 = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                let mut w1 = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
+                w0 = (w0 & 0x0000_0fff) | (((hi as u32) & 0xfffff) << 12);
+                w1 = (w1 & 0x000f_ffff) | (((lo as u32) & 0xfff) << 20);
+                bytes[off..off + 4].copy_from_slice(&w0.to_le_bytes());
+                bytes[off + 4..off + 8].copy_from_slice(&w1.to_le_bytes());
+            }
+            other => panic!("unexpected reloc kind in QEMU static helper: {other:?}"),
+        }
+    }
+    bytes
+}
+
+#[test]
+fn executes_aarch64_multi_fn_stack_frame_immediates_and_neon_on_qemu() {
+    if Command::new("qemu-aarch64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch aarch64
+.abi aapcs64
+
+.export fn [naked] _start() -> void {
+    // 1. Call helper_math(7, 9) -> (7*9 + 10) = 73
+    mov x0, #7
+    mov x1, #9
+    bl @helper_math
+    cmp x0, #73
+    b.ne .fail1
+
+    // 2. Test shifted mov immediate + negative mov immediate
+    mov x1, #0x12340000
+    lsr x1, x1, #16
+    mov x4, #0x1234
+    cmp x1, x4
+    b.ne .fail2
+    mov x2, #-1
+    add x2, x2, #1
+    cbnz x2, .fail2
+
+    // 3. Test NEON 128-bit FP fmla + faddp on stack vectors:
+    //    a = [2.0, 3.0], b = [4.0, 5.0] => 2*4 + 3*5 = 23.0
+    sub sp, sp, #32
+    movz x3, #0x4000, lsl #48
+    str x3, [sp, #0]
+    movz x3, #0x4008, lsl #48
+    str x3, [sp, #8]
+    movz x3, #0x4010, lsl #48
+    str x3, [sp, #16]
+    movz x3, #0x4014, lsl #48
+    str x3, [sp, #24]
+    mov x0, sp
+    add x1, sp, #16
+    bl @neon_dot2
+    add sp, sp, #32
+    fcvtzs x0, d0
+    cmp x0, #23
+    b.ne .fail3
+
+    // Success: exit(77)
+    mov x0, #77
+    movz x8, #93
+    svc #0
+.fail1:
+    mov x0, #1
+    movz x8, #93
+    svc #0
+.fail2:
+    mov x0, #2
+    movz x8, #93
+    svc #0
+.fail3:
+    mov x0, #3
+    movz x8, #93
+    svc #0
+}
+
+fn helper_math(a: i64, b: i64) -> i64 {
+    stp x29, x30, [sp, #-16]!
+    mul x0, x0, x1
+    bl @add_ten
+    ldp x29, x30, [sp], #16
+    ret
+}
+
+fn add_ten(v: i64) -> i64 {
+    add x0, x0, #10
+    ret
+}
+
+fn neon_dot2(pa: ptr, pb: ptr) -> f64 {
+    eor v2.16b, v2.16b, v2.16b
+    ldr q0, [x0]
+    ldr q1, [x1]
+    fmla v2.2d, v0.2d, v1.2d
+    faddp d0, v2.2d
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse aarch64 multi-fn");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "unexpected ABI errors in aarch64 multi-fn: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble aarch64 multi-fn");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-aarch64", 183, &code);
+    assert_eq!(exit_code, 77, "aarch64 multi-fn + NEON test failed with code {exit_code}");
+}
+
+#[test]
+fn executes_riscv64_li_boundaries_multi_fn_and_fma_on_qemu() {
+    if Command::new("qemu-riscv64").arg("--version").output().is_err() {
+        return;
+    }
+    // Verify all tricky 12-bit / 32-bit / 64-bit `li` constants via XOR checksum against
+    // independently constructed values, plus multi-function stack-frame `call` and scalar `fmadd.d`.
+    let src = r#"
+.arch riscv64
+.abi lp64d
+
+.export fn [naked] _start() -> void {
+    // Verify 0x7ffff800 (classic lui rounding edge): (0x7ffff800 >> 11) == 0xfffff
+    li t0, 0x7ffff800
+    srli t1, t0, 11
+    li t2, 0xfffff
+    bne t1, t2, .fail1
+
+    // Verify i32::MIN (-2147483648): (t0 + 0x7fffffff) + 1 == 0
+    li t0, -2147483648
+    li t1, 0x7fffffff
+    add t0, t0, t1
+    addi t0, t0, 1
+    bnez t0, .fail2
+
+    // Verify 0x80000000 (positive 64-bit i32::MAX+1): (t0 >> 31) == 1
+    li t0, 0x80000000
+    srli t1, t0, 31
+    li t2, 1
+    bne t1, t2, .fail3
+
+    // Verify i64::MAX (0x7fffffffffffffff): (t0 + 1) == i64::MIN, (i64::MIN >> 63) == 1
+    li t0, 9223372036854775807
+    addi t0, t0, 1
+    li t1, -9223372036854775808
+    bne t0, t1, .fail4
+
+    // Verify 0x7ffffffffffff800 (64-bit positive rounding overflow edge): (t0 + 0x800) == i64::MIN
+    li t0, 9223372036854773760
+    addi t0, t0, 2047
+    addi t0, t0, 1
+    bne t0, t1, .fail5
+
+    // Verify arbitrary 64-bit pattern 0x123456789abcdef0:
+    // low 16 bits == 0xdef0, top 16 bits == 0x1234
+    li t0, 0x123456789abcdef0
+    srli t1, t0, 48
+    li t2, 0x1234
+    bne t1, t2, .fail6
+    andi t3, t0, 0xef
+    li t4, 0xe0
+    bne t3, t4, .fail6
+
+    // Call multi-function helper with stack frame + scalar fmadd.d: (3.0 * 4.0 + 5.0) = 17
+    li a0, 3
+    li a1, 4
+    li a2, 5
+    call @helper_fma
+    li t0, 17
+    bne a0, t0, .fail7
+
+    // Success: exit(88)
+    li a0, 88
+    li a7, 93
+    ecall
+.fail1:
+    li a0, 1
+    li a7, 93
+    ecall
+.fail2:
+    li a0, 2
+    li a7, 93
+    ecall
+.fail3:
+    li a0, 3
+    li a7, 93
+    ecall
+.fail4:
+    li a0, 4
+    li a7, 93
+    ecall
+.fail5:
+    li a0, 5
+    li a7, 93
+    ecall
+.fail6:
+    li a0, 6
+    li a7, 93
+    ecall
+.fail7:
+    li a0, 7
+    li a7, 93
+    ecall
+}
+
+fn helper_fma(a: i64, b: i64, c: i64) -> i64 {
+    addi sp, sp, -16
+    sd ra, 8(sp)
+    fcvt.d.l fa0, a0
+    fcvt.d.l fa1, a1
+    fcvt.d.l fa2, a2
+    fmadd.d fa0, fa0, fa1, fa2
+    call @round_to_i64
+    ld ra, 8(sp)
+    addi sp, sp, 16
+    ret
+}
+
+fn round_to_i64(x: f64) -> i64 {
+    fcvt.l.d a0, fa0
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse riscv64 stress");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "unexpected ABI errors in riscv64 stress: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble riscv64 stress");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-riscv64", 243, &code);
+    assert_eq!(exit_code, 88, "riscv64 li + multi-fn + fmadd.d test failed with code {exit_code}");
+}

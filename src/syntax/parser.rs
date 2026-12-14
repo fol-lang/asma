@@ -329,6 +329,7 @@ impl Parser {
         let (name, _) = self.expect_ident("function name")?;
         self.expect_kind(TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
+        self.skip_seps();
         while self.peek().kind != TokenKind::RParen && self.peek().kind != TokenKind::Eof {
             let (pname, _) = self.expect_ident("parameter name")?;
             self.expect_kind(TokenKind::Colon, "':'")?;
@@ -341,8 +342,10 @@ impl Parser {
                 ))
             })?;
             params.push(AbiParam { name: pname, ty });
+            self.skip_seps();
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
+                self.skip_seps();
             }
         }
         self.expect_kind(TokenKind::RParen, "')'")?;
@@ -1028,7 +1031,7 @@ pub fn resolve_param_aliases(func: &mut Function) -> Result<(), AsmaError> {
     let slots = func.sig.param_locations(func.arch);
     let ret_loc = func.sig.return_location(func.arch);
 
-    let resolve_name = |alias: &str, span: Option<Span>| -> Result<crate::ir::Reg, AsmaError> {
+    let resolve_reg = |alias: &str, span: Option<Span>| -> Result<crate::ir::Reg, AsmaError> {
         if alias == "ret" {
             let Some(AbiLocation::Reg { name, .. }) = &ret_loc else {
                 return Err(AsmaError::single(AsmaDiag::error(
@@ -1063,37 +1066,103 @@ pub fn resolve_param_aliases(func: &mut Function) -> Result<(), AsmaError> {
             AbiLocation::Stack { offset, .. } => Err(AsmaError::single(AsmaDiag::error(
                 "M2004",
                 format!(
-                    "parameter '${alias}' is passed on the stack at offset {offset}; load it explicitly via stack pointer"
+                    "parameter '${alias}' is passed on the stack (entry offset {offset}) and cannot be used inside a memory address; load it into a register first"
                 ),
                 span,
             ))),
         }
     };
 
-    for item in &mut func.items {
+    // Track per-instruction stack delta across the CFG so stack-passed aliases stay accurate after prologue pushes.
+    let cfg = crate::analyze::cfg::build_cfg(func);
+    let mut item_sp_delta: std::collections::HashMap<usize, i64> = std::collections::HashMap::new();
+    let mut block_entry_delta: Vec<Option<i64>> = vec![None; cfg.blocks.len()];
+    if !cfg.blocks.is_empty() {
+        let mut queue = std::collections::VecDeque::new();
+        block_entry_delta[0] = Some(0);
+        queue.push_back(0usize);
+        while let Some(bid) = queue.pop_front() {
+            let mut delta = block_entry_delta[bid].unwrap_or(0);
+            for &idx in &cfg.blocks[bid].item_indices {
+                item_sp_delta.entry(idx).or_insert(delta);
+                if let FunctionItem::Inst(inst) = &func.items[idx] {
+                    if let Some(d) = crate::arch::inst_effects(inst).stack_delta {
+                        delta += d;
+                    }
+                }
+            }
+            for &succ in &cfg.blocks[bid].successors {
+                if block_entry_delta[succ].is_none() {
+                    block_entry_delta[succ] = Some(delta);
+                    queue.push_back(succ);
+                }
+            }
+        }
+    }
+
+    let sp_name = match func.arch {
+        Arch::X86_64 => "rsp",
+        Arch::Aarch64 | Arch::Riscv64 => "sp",
+    };
+    let sp_reg = parse_register(func.arch, sp_name);
+
+    for (idx, item) in func.items.iter_mut().enumerate() {
         let FunctionItem::Inst(inst) = item else {
             continue;
         };
         let span = inst.span;
+        let cur_delta = item_sp_delta.get(&idx).copied().unwrap_or(0);
         for op in &mut inst.operands {
             match op {
                 Operand::ParamAlias(name) => {
-                    let reg = resolve_name(name, span)?;
-                    *op = Operand::Reg(reg);
+                    let Some((_, _, loc)) = slots.iter().find(|(n, _, _)| n == name.as_str()) else {
+                        return Err(AsmaError::single(AsmaDiag::error(
+                            "M1008",
+                            format!("unknown parameter alias '${name}'"),
+                            span,
+                        )));
+                    };
+                    match loc {
+                        AbiLocation::Reg { name: rname, .. } => {
+                            let reg = parse_register(func.arch, rname).ok_or_else(|| {
+                                AsmaError::single(AsmaDiag::error(
+                                    "M2003",
+                                    format!("failed to map '${name}' to register '{rname}'"),
+                                    span,
+                                ))
+                            })?;
+                            *op = Operand::Reg(reg);
+                        }
+                        AbiLocation::Stack { offset, width } => {
+                            let base = sp_reg.clone().ok_or_else(|| {
+                                AsmaError::single(AsmaDiag::error(
+                                    "M2004",
+                                    format!("failed to map stack pointer '{sp_name}' for '${name}'"),
+                                    span,
+                                ))
+                            })?;
+                            *op = Operand::Mem(MemAddr {
+                                base: Some(base),
+                                disp: (*offset as i64) - cur_delta,
+                                size_hint: Some(*width),
+                                ..MemAddr::default()
+                            });
+                        }
+                    }
                 }
                 Operand::RetAlias => {
-                    let reg = resolve_name("ret", span)?;
+                    let reg = resolve_reg("ret", span)?;
                     *op = Operand::Reg(reg);
                 }
                 Operand::Mem(mem) => {
                     if let Some(base) = &mem.base {
                         if let Some(alias) = base.name.strip_prefix('$') {
-                            mem.base = Some(resolve_name(alias, span)?);
+                            mem.base = Some(resolve_reg(alias, span)?);
                         }
                     }
-                    if let Some(idx) = &mem.index {
-                        if let Some(alias) = idx.name.strip_prefix('$') {
-                            mem.index = Some(resolve_name(alias, span)?);
+                    if let Some(idx_reg) = &mem.index {
+                        if let Some(alias) = idx_reg.name.strip_prefix('$') {
+                            mem.index = Some(resolve_reg(alias, span)?);
                         }
                     }
                 }

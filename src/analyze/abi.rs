@@ -62,7 +62,6 @@ pub fn analyze_function(func: &Function) -> FunctionAnalysis {
     let mut inst_count = 0usize;
     let mut has_calls = false;
     let mut stack_delta = 0i64;
-
     for item in &func.items {
         let FunctionItem::Inst(inst) = item else {
             continue;
@@ -72,46 +71,7 @@ pub fn analyze_function(func: &Function) -> FunctionAnalysis {
         if fx.is_call {
             has_calls = true;
         }
-        if let Some(d) = fx.stack_delta {
-            stack_delta += d;
-        }
-        if fx.is_call && check_abi {
-            // Check 16-byte stack alignment at call site.
-            let misaligned = match func.arch {
-                Arch::X86_64 => ((stack_delta - 8).rem_euclid(16)) != 0,
-                Arch::Aarch64 | Arch::Riscv64 => (stack_delta.rem_euclid(16)) != 0,
-            };
-            if misaligned {
-                diags.push(
-                    AsmaDiag::error(
-                        "M2006",
-                        format!(
-                            "stack pointer is not 16-byte aligned at call site in '{}' (delta = {stack_delta})",
-                            func.name
-                        ),
-                        inst.span,
-                    )
-                    .with_hint(match func.arch {
-                        Arch::X86_64 => "on x86_64 entry rsp is 16n+8; push an odd number of registers or subtract 8 mod 16 before call",
-                        _ => "adjust sp by a multiple of 16 bytes before call",
-                    }),
-                );
-            }
-        }
-        if fx.is_ret && check_abi && stack_delta != 0 {
-            diags.push(AsmaDiag::error(
-                "M2007",
-                format!(
-                    "unbalanced stack at 'ret' in '{}' (net stack delta = {stack_delta}, expected 0)",
-                    func.name
-                ),
-                inst.span,
-            ));
-        }
-
-        // Track explicit callee-saved save/restore patterns
         record_save_restore(inst, &mut saved_regs, &mut restored_regs);
-
         for r in &fx.reads {
             if !r.is_zero {
                 reads.insert(canonical_reg_label(r));
@@ -122,6 +82,96 @@ pub fn analyze_function(func: &Function) -> FunctionAnalysis {
                 writes.insert(canonical_reg_label(r));
                 written_regs.insert((r.class, r.id, canonical_reg_label(r)));
             }
+        }
+    }
+
+    // Path-sensitive CFG stack-delta verification for call alignment (M2006) and ret balance (M2007).
+    if !cfg.blocks.is_empty() {
+        let mut block_entry_delta: Vec<Option<i64>> = vec![None; cfg.blocks.len()];
+        let mut queue = std::collections::VecDeque::new();
+        let mut observed_ret_delta: Option<i64> = None;
+        let mut reported_join_mismatch: HashSet<usize> = HashSet::new();
+        block_entry_delta[0] = Some(0);
+        queue.push_back(0usize);
+
+        while let Some(bid) = queue.pop_front() {
+            let mut delta = block_entry_delta[bid].unwrap_or(0);
+            for &item_idx in &cfg.blocks[bid].item_indices {
+                let FunctionItem::Inst(inst) = &func.items[item_idx] else {
+                    continue;
+                };
+                let fx = inst_effects(inst);
+                if let Some(d) = fx.stack_delta {
+                    delta += d;
+                }
+                if fx.is_call && check_abi {
+                    let misaligned = match func.arch {
+                        Arch::X86_64 => ((delta - 8).rem_euclid(16)) != 0,
+                        Arch::Aarch64 | Arch::Riscv64 => (delta.rem_euclid(16)) != 0,
+                    };
+                    if misaligned {
+                        diags.push(
+                            AsmaDiag::error(
+                                "M2006",
+                                format!(
+                                    "stack pointer is not 16-byte aligned at call site in '{}' (delta = {delta})",
+                                    func.name
+                                ),
+                                inst.span,
+                            )
+                            .with_hint(match func.arch {
+                                Arch::X86_64 => "on x86_64 entry rsp is 16n+8; push an odd number of registers or subtract 8 mod 16 before call",
+                                _ => "adjust sp by a multiple of 16 bytes before call",
+                            }),
+                        );
+                    }
+                }
+                if fx.is_ret {
+                    if observed_ret_delta.is_none() || delta != 0 {
+                        observed_ret_delta = Some(delta);
+                    }
+                    if check_abi && delta != 0 {
+                        diags.push(AsmaDiag::error(
+                            "M2007",
+                            format!(
+                                "unbalanced stack at 'ret' in '{}' (net stack delta = {delta}, expected 0)",
+                                func.name
+                            ),
+                            inst.span,
+                        ));
+                    }
+                }
+            }
+            for &succ in &cfg.blocks[bid].successors {
+                match block_entry_delta[succ] {
+                    None => {
+                        block_entry_delta[succ] = Some(delta);
+                        queue.push_back(succ);
+                    }
+                    Some(prev) if prev != delta && check_abi && reported_join_mismatch.insert(succ) => {
+                        let span = cfg.blocks[succ].item_indices.first().and_then(|&i| match &func.items[i] {
+                            FunctionItem::Inst(inst) => inst.span,
+                            _ => None,
+                        });
+                        diags.push(AsmaDiag::error(
+                            "M2007",
+                            format!(
+                                "inconsistent stack pointer delta entering block {} in '{}' ({prev} vs {delta})",
+                                cfg.blocks[succ].label.as_deref().unwrap_or("<anon>"),
+                                func.name
+                            ),
+                            span,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if cfg.blocks[bid].successors.is_empty() && observed_ret_delta.is_none() {
+                stack_delta = delta;
+            }
+        }
+        if let Some(rd) = observed_ret_delta {
+            stack_delta = rd;
         }
     }
 

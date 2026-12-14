@@ -137,7 +137,11 @@ pub fn encode_inst(
                 let &target = labels.get(lbl).ok_or_else(|| {
                     err("M1015", format!("undefined local label '{lbl}'"), span)
                 })?;
-                let imm19 = ((target as i64 - pc as i64) >> 2) as i32;
+                let delta = target as i64 - pc as i64;
+                if (delta & 3) != 0 {
+                    return Err(err("M1012", "conditional branch target must be 4-byte aligned", span));
+                }
+                let imm19 = (delta >> 2) as i32;
                 if !(-(1 << 18)..(1 << 18)).contains(&imm19) {
                     return Err(err("M1012", "conditional branch target out of 19-bit range", span));
                 }
@@ -154,7 +158,14 @@ pub fn encode_inst(
             let &target = labels.get(lbl).ok_or_else(|| {
                 err("M1015", format!("undefined local label '{lbl}'"), span)
             })?;
-            let imm19 = ((target as i64 - pc as i64) >> 2) as i32;
+            let delta = target as i64 - pc as i64;
+            if (delta & 3) != 0 {
+                return Err(err("M1012", "cbz/cbnz target must be 4-byte aligned", span));
+            }
+            let imm19 = (delta >> 2) as i32;
+            if !(-(1 << 18)..(1 << 18)).contains(&imm19) {
+                return Err(err("M1012", "cbz/cbnz target out of 19-bit range", span));
+            }
             let op_bit = if m == "cbnz" { 1u32 << 24 } else { 0 };
             return Ok(word(
                 sf(rt) | 0x3400_0000 | op_bit | (((imm19 as u32) & 0x7_ffff) << 5) | rnum(rt),
@@ -165,10 +176,20 @@ pub fn encode_inst(
 
     if matches!(m, "tbz" | "tbnz") {
         if let [Operand::Reg(rt), Operand::Imm(bit), Operand::Label(lbl)] = ops.as_slice() {
+            if !(0..=63).contains(bit) {
+                return Err(err("M1012", format!("tbz/tbnz bit index {bit} out of 0..=63 range"), span));
+            }
             let &target = labels.get(lbl).ok_or_else(|| {
                 err("M1015", format!("undefined local label '{lbl}'"), span)
             })?;
-            let imm14 = ((target as i64 - pc as i64) >> 2) as i32;
+            let delta = target as i64 - pc as i64;
+            if (delta & 3) != 0 {
+                return Err(err("M1012", "tbz/tbnz target must be 4-byte aligned", span));
+            }
+            let imm14 = (delta >> 2) as i32;
+            if !(-(1 << 13)..(1 << 13)).contains(&imm14) {
+                return Err(err("M1012", "tbz/tbnz target out of 14-bit range", span));
+            }
             let b5 = ((*bit as u32) >> 5) & 1;
             let b40 = (*bit as u32) & 0x1f;
             let op_bit = if m == "tbnz" { 1u32 << 24 } else { 0 };
@@ -203,7 +224,10 @@ pub fn encode_inst(
                 let &target = labels.get(lbl).ok_or_else(|| {
                     err("M1015", format!("undefined local label '{lbl}'"), span)
                 })?;
-                let delta = (target as i64 - pc as i64) as i32;
+                let delta = target as i64 - pc as i64;
+                if !(-(1 << 20)..(1 << 20)).contains(&delta) {
+                    return Err(err("M1012", "adr target out of 21-bit signed range", span));
+                }
                 let immlo = (delta as u32) & 3;
                 let immhi = ((delta as u32) >> 2) & 0x7_ffff;
                 return Ok(word(0x1000_0000 | (immlo << 29) | (immhi << 5) | rnum(rd)));
@@ -225,14 +249,38 @@ pub fn encode_inst(
                 }
             }
             [Operand::Reg(rd), Operand::Imm(imm)] => {
-                if *imm >= 0 && *imm <= 0xffff {
-                    Ok(word(
-                        sf(rd) | 0x5280_0000 | (((*imm as u32) & 0xffff) << 5) | rnum(rd),
-                    ))
-                } else if *imm < 0 && !(*imm) >= 0 && !(*imm) <= 0xffff {
-                    let inv = (!*imm) as u32 & 0xffff;
-                    Ok(word(sf(rd) | 0x1280_0000 | (inv << 5) | rnum(rd)))
-                } else if let Some((n, immr, imms)) = encode_bitmask_imm(*imm as u64, rd.width == 64) {
+                let uval = if rd.width == 32 {
+                    (*imm as u32) as u64
+                } else {
+                    *imm as u64
+                };
+                let max_hw = if rd.width == 32 { 2u32 } else { 4u32 };
+                // Prefer single movz when value fits in one shifted 16-bit halfword
+                for hw in 0..max_hw {
+                    let shift = hw * 16;
+                    if (uval & !(0xffffu64 << shift)) == 0 {
+                        let imm16 = ((uval >> shift) & 0xffff) as u32;
+                        return Ok(word(
+                            sf(rd) | 0x5280_0000 | (hw << 21) | (imm16 << 5) | rnum(rd),
+                        ));
+                    }
+                }
+                // Try single movn when inverted value fits in one shifted 16-bit halfword
+                let inv_val = if rd.width == 32 {
+                    (!uval) & 0xffff_ffff
+                } else {
+                    !uval
+                };
+                for hw in 0..max_hw {
+                    let shift = hw * 16;
+                    if (inv_val & !(0xffffu64 << shift)) == 0 {
+                        let imm16 = ((inv_val >> shift) & 0xffff) as u32;
+                        return Ok(word(
+                            sf(rd) | 0x1280_0000 | (hw << 21) | (imm16 << 5) | rnum(rd),
+                        ));
+                    }
+                }
+                if let Some((n, immr, imms)) = encode_bitmask_imm(*imm as u64, rd.width == 64) {
                     Ok(word(
                         sf(rd)
                             | 0x3200_03e0
@@ -841,6 +889,26 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
                     return Ok(Some((q << 30) | 0x0e31_b800 | (rnum(rn) << 5) | rnum(rd)));
                 }
             }
+        }
+        "fcvtzs" | "fcvtzu" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Gpr && rn.class == RegClass::Fp {
+                    let ftype = u32::from(rn.width == 64);
+                    let base = if m == "fcvtzs" { 0x1e38_0000u32 } else { 0x1e39_0000u32 };
+                    return Ok(Some(sf(rd) | base | (ftype << 22) | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (gpr, fp_reg)"), span));
+        }
+        "scvtf" | "ucvtf" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Gpr {
+                    let ftype = u32::from(rd.width == 64);
+                    let base = if m == "scvtf" { 0x1e22_0000u32 } else { 0x1e23_0000u32 };
+                    return Ok(Some(sf(rn) | base | (ftype << 22) | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (fp_reg, gpr)"), span));
         }
         "fmov" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
