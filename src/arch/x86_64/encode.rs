@@ -766,6 +766,22 @@ pub fn encode_inst(
                 emit_mem_operands(&mut out, dst.id, mem, 0, &mut reloc, span)?;
                 return Ok(done(out, reloc, None));
             }
+            [Operand::Reg(dst), Operand::Imm(imm)] if dst.width >= 16 => {
+                if dst.width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_rm(&mut out, dst.width == 64, Some(dst), Some(dst), None, span)?;
+                if (-128..=127).contains(imm) {
+                    out.extend_from_slice(&[0x6b, modrm(3, dst.id, dst.id), *imm as i8 as u8]);
+                } else if dst.width == 16 {
+                    out.extend_from_slice(&[0x69, modrm(3, dst.id, dst.id)]);
+                    out.extend_from_slice(&(*imm as i16).to_le_bytes());
+                } else {
+                    out.extend_from_slice(&[0x69, modrm(3, dst.id, dst.id)]);
+                    out.extend_from_slice(&(*imm as i32).to_le_bytes());
+                }
+                return Ok(done(out, None, None));
+            }
             [Operand::Reg(dst), Operand::Reg(src), Operand::Imm(imm)]
                 if dst.width == src.width && dst.width >= 16 =>
             {
@@ -1194,6 +1210,12 @@ fn try_encode_sse(
         "paddq" => Some((Some(0x66), 0xd4)),
         "psubd" => Some((Some(0x66), 0xfa)),
         "psubq" => Some((Some(0x66), 0xfb)),
+        "movhlps" => Some((None, 0x12)),
+        "unpcklps" => Some((None, 0x14)),
+        "unpcklpd" => Some((Some(0x66), 0x14)),
+        "unpckhps" => Some((None, 0x15)),
+        "unpckhpd" => Some((Some(0x66), 0x15)),
+        "haddpd" => Some((Some(0x66), 0x7c)),
         _ => None,
     };
 

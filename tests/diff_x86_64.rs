@@ -121,6 +121,10 @@ fn differential_oracle_x86_64_core_and_sse() {
         "crc32 eax, dil",
         "crc32 rax, rdi",
         "aesenc xmm0, xmm1",
+        "unpckhpd xmm0, xmm1",
+        "unpcklpd xmm2, xmm3",
+        "haddpd xmm0, xmm1",
+        "movhlps xmm0, xmm1",
         "ret",
     ];
 

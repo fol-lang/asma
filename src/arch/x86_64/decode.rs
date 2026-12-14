@@ -668,8 +668,9 @@ fn decode_0f(
                 i,
             ));
         }
-        0x10 | 0x11 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5c
-        | 0x5d | 0x5e | 0x5f | 0x6f | 0x7f | 0xd4 | 0xdb | 0xeb | 0xef | 0xfa | 0xfb | 0xfe => {
+        0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x56 | 0x57
+        | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x6f | 0x7c | 0x7f | 0xd4 | 0xdb | 0xeb | 0xef
+        | 0xfa | 0xfb | 0xfe => {
             let (mnem, store) = match (op2, p.rep_f3, p.repne_f2, p.op_size_66) {
                 (0x10, true, _, _) => ("movss", false),
                 (0x11, true, _, _) => ("movss", true),
@@ -687,6 +688,12 @@ fn decode_0f(
                 (0x7f, true, _, _) => ("movdqu", true),
                 (0x6f, _, _, true) => ("movdqa", false),
                 (0x7f, _, _, true) => ("movdqa", true),
+                (0x12, false, false, false) => ("movhlps", false),
+                (0x14, false, false, false) => ("unpcklps", false),
+                (0x14, false, false, true) => ("unpcklpd", false),
+                (0x15, false, false, false) => ("unpckhps", false),
+                (0x15, false, false, true) => ("unpckhpd", false),
+                (0x7c, false, false, true) => ("haddpd", false),
                 (0x2e, _, _, true) => ("ucomisd", false),
                 (0x2e, _, _, false) => ("ucomiss", false),
                 (0x2f, _, _, true) => ("comisd", false),

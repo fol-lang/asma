@@ -60,16 +60,53 @@ fn enc_j(opcode: u32, rd: u32, imm: i32) -> u32 {
     (b20 << 31) | (b10_1 << 21) | (b11 << 20) | (b19_12 << 12) | (rd << 7) | opcode
 }
 
+fn encode_li_words(r: u32, v: i64) -> Vec<u32> {
+    if (-2048..=2047).contains(&v) {
+        return vec![enc_i(0x13, r, 0, 0, v as i32)];
+    }
+    if (i32::MIN as i64..=i32::MAX as i64).contains(&v) {
+        let lo = (v as i32) << 20 >> 20;
+        let hi = ((v as i32).wrapping_sub(lo)) >> 12;
+        return vec![enc_u(0x37, r, hi as u32), enc_i(0x1b, r, 0, r, lo)];
+    }
+    let c0 = ((v << 52) >> 52) as i32;
+    let rem0 = v.wrapping_sub(c0 as i64) >> 12;
+    let c1 = ((rem0 << 52) >> 52) as i32;
+    let rem1 = rem0.wrapping_sub(c1 as i64) >> 12;
+    let c2 = ((rem1 << 52) >> 52) as i32;
+    let rem2 = (rem1.wrapping_sub(c2 as i64) >> 12) as i32;
+    let mut words = Vec::with_capacity(8);
+    if (-2048..=2047).contains(&rem2) {
+        words.push(enc_i(0x13, r, 0, 0, rem2));
+    } else {
+        let lo = rem2 << 20 >> 20;
+        let hi = rem2.wrapping_sub(lo) >> 12;
+        words.push(enc_u(0x37, r, hi as u32));
+        if lo != 0 {
+            words.push(enc_i(0x1b, r, 0, r, lo));
+        }
+    }
+    words.push(enc_i(0x13, r, 1, r, 12));
+    if c2 != 0 {
+        words.push(enc_i(0x13, r, 0, r, c2));
+    }
+    words.push(enc_i(0x13, r, 1, r, 12));
+    if c1 != 0 {
+        words.push(enc_i(0x13, r, 0, r, c1));
+    }
+    words.push(enc_i(0x13, r, 1, r, 12));
+    if c0 != 0 {
+        words.push(enc_i(0x13, r, 0, r, c0));
+    }
+    words
+}
+
 pub fn encoded_byte_len(inst: &Instruction) -> usize {
     match inst.mnemonic.as_str() {
         "call" | "tail" => 8,
         "li" => {
             if let [_, Operand::Imm(v)] = inst.operands.as_slice() {
-                if (-2048..=2047).contains(v) {
-                    4
-                } else {
-                    8
-                }
+                encode_li_words(0, *v).len() * 4
             } else {
                 4
             }
@@ -78,7 +115,7 @@ pub fn encoded_byte_len(inst: &Instruction) -> usize {
     }
 }
 
-/// Encodes one RISC-V 64 instruction (or 2-word pseudo-instruction).
+/// Encodes one RISC-V 64 instruction (or multi-word pseudo-instruction).
 pub fn encode_inst(
     inst: &Instruction,
     pc: usize,
@@ -127,21 +164,10 @@ pub fn encode_inst(
         }
         "li" => {
             if let [Operand::Reg(rd), Operand::Imm(v)] = ops.as_slice() {
-                if (-2048..=2047).contains(v) {
-                    return Ok(one(enc_i(0x13, rn(rd), 0, 0, *v as i32)));
-                }
-                if (i32::MIN as i64..=i32::MAX as i64).contains(v) {
-                    let lo = (*v as i32) << 20 >> 20;
-                    let hi = ((*v as i32).wrapping_sub(lo)) >> 12;
-                    return Ok(EncodedRvInst {
-                        words: vec![
-                            enc_u(0x37, rn(rd), hi as u32),
-                            enc_i(0x1b, rn(rd), 0, rn(rd), lo),
-                        ],
-                        reloc: None,
-                    });
-                }
-                return Err(err("M1012", "li immediate exceeds signed 32-bit range", span));
+                return Ok(EncodedRvInst {
+                    words: encode_li_words(rn(rd), *v),
+                    reloc: None,
+                });
             }
         }
         "j" => {
@@ -238,14 +264,18 @@ pub fn encode_inst(
         };
     }
 
-    // B-type branches
-    if let Some(f3) = match m {
-        "beq" => Some(0u32),
-        "bne" => Some(1),
-        "blt" => Some(4),
-        "bge" => Some(5),
-        "bltu" => Some(6),
-        "bgeu" => Some(7),
+    // B-type branches and standard branch pseudos
+    if let Some((f3, swap)) = match m {
+        "beq" => Some((0u32, false)),
+        "bne" => Some((1, false)),
+        "blt" => Some((4, false)),
+        "bge" => Some((5, false)),
+        "bltu" => Some((6, false)),
+        "bgeu" => Some((7, false)),
+        "bgt" => Some((4, true)),
+        "ble" => Some((5, true)),
+        "bgtu" => Some((6, true)),
+        "bleu" => Some((7, true)),
         _ => None,
     } {
         if let [Operand::Reg(rs1), Operand::Reg(rs2), Operand::Label(lbl)] = ops.as_slice() {
@@ -256,9 +286,32 @@ pub fn encode_inst(
             if !(-4096..=4094).contains(&delta) || (delta & 1) != 0 {
                 return Err(err("M1012", "RISC-V branch displacement out of 13-bit range", span));
             }
-            return Ok(one(enc_b(0x63, f3, rn(rs1), rn(rs2), delta)));
+            let (a, b) = if swap { (rn(rs2), rn(rs1)) } else { (rn(rs1), rn(rs2)) };
+            return Ok(one(enc_b(0x63, f3, a, b, delta)));
         }
         return Err(err("M1011", format!("{m} expects (rs1, rs2, label)"), span));
+    }
+    if let Some((f3, zero_first)) = match m {
+        "beqz" => Some((0u32, false)),
+        "bnez" => Some((1, false)),
+        "bltz" => Some((4, false)),
+        "bgez" => Some((5, false)),
+        "bgtz" => Some((4, true)),
+        "blez" => Some((5, true)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rs), Operand::Label(lbl)] = ops.as_slice() {
+            let &target = labels.get(lbl).ok_or_else(|| {
+                err("M1015", format!("undefined local label '{lbl}'"), span)
+            })?;
+            let delta = (target as i64 - pc as i64) as i32;
+            if !(-4096..=4094).contains(&delta) || (delta & 1) != 0 {
+                return Err(err("M1012", "RISC-V branch displacement out of 13-bit range", span));
+            }
+            let (a, b) = if zero_first { (0, rn(rs)) } else { (rn(rs), 0) };
+            return Ok(one(enc_b(0x63, f3, a, b, delta)));
+        }
+        return Err(err("M1011", format!("{m} expects (rs, label)"), span));
     }
 
     // Loads (I-type)

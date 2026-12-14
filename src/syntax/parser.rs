@@ -247,6 +247,18 @@ impl Parser {
                     cur_sec = Some(idx);
                     sections[idx].functions.push(func);
                 }
+                TokenKind::Ident(label_name) if self.peek_at(1).kind == TokenKind::Colon => {
+                    let name = label_name.clone();
+                    self.bump();
+                    self.bump();
+                    let cur_arch = arch.unwrap_or(Arch::X86_64);
+                    let idx = ensure_section(&mut sections, cur_sec, SectionKind::Rodata, cur_arch);
+                    cur_sec = Some(idx);
+                    sections[idx].data.push(DataItem::Label {
+                        name,
+                        export: false,
+                    });
+                }
                 other => {
                     return Err(AsmaError::single(AsmaDiag::error(
                         "M1003",

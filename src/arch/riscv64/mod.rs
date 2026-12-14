@@ -93,7 +93,12 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
         return fx;
     }
-    if matches!(m, "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu") {
+    if matches!(
+        m,
+        "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu"
+            | "ble" | "bgt" | "bleu" | "bgtu"
+            | "beqz" | "bnez" | "blez" | "bgez" | "bltz" | "bgtz"
+    ) {
         fx.is_branch = true;
         for op in ops {
             match op {
