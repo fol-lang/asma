@@ -233,11 +233,11 @@ impl Parser {
                     });
                 }
                 TokenKind::DotIdent(dir) if is_data_directive(dir) => {
-                    let item = self.parse_data_directive()?;
+                    let items = self.parse_data_directive()?;
                     let cur_arch = arch.unwrap_or(Arch::X86_64);
                     let idx = ensure_section(&mut sections, cur_sec, SectionKind::Rodata, cur_arch);
                     cur_sec = Some(idx);
-                    sections[idx].data.push(item);
+                    sections[idx].data.extend(items);
                 }
                 TokenKind::Ident(s) if s == "fn" => {
                     let cur_arch = arch.unwrap_or(Arch::X86_64);
@@ -413,8 +413,9 @@ impl Parser {
                     });
                 }
                 TokenKind::DotIdent(dir) if is_data_directive(dir) => {
-                    let item = self.parse_data_directive()?;
-                    func.items.push(FunctionItem::Data(item));
+                    for item in self.parse_data_directive()? {
+                        func.items.push(FunctionItem::Data(item));
+                    }
                 }
                 TokenKind::Ident(_) => {
                     let inst = self.parse_instruction(func.arch)?;
@@ -916,20 +917,48 @@ impl Parser {
         }
     }
 
-    fn parse_data_directive(&mut self) -> Result<DataItem, AsmaError> {
+    fn parse_data_directive(&mut self) -> Result<Vec<DataItem>, AsmaError> {
         let tok = self.bump();
         let TokenKind::DotIdent(dir) = tok.kind else {
             unreachable!();
         };
         match dir.as_str() {
-            ".align" => Ok(DataItem::Align(self.parse_signed_int()? as u64)),
-            ".u8" => Ok(DataItem::U8(self.parse_signed_int()? as u8)),
-            ".u16" => Ok(DataItem::U16(self.parse_signed_int()? as u16)),
-            ".u32" => Ok(DataItem::U32(self.parse_signed_int()? as u32)),
-            ".u64" => Ok(DataItem::U64(self.parse_signed_int()? as u64)),
-            ".zero" => Ok(DataItem::Zero(self.parse_signed_int()? as usize)),
+            ".align" => Ok(vec![DataItem::Align(self.parse_signed_int()? as u64)]),
+            ".u8" | ".byte" => {
+                let mut out = vec![DataItem::U8(self.parse_signed_int()? as u8)];
+                while self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    out.push(DataItem::U8(self.parse_signed_int()? as u8));
+                }
+                Ok(out)
+            }
+            ".u16" | ".word" => {
+                let mut out = vec![DataItem::U16(self.parse_signed_int()? as u16)];
+                while self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    out.push(DataItem::U16(self.parse_signed_int()? as u16));
+                }
+                Ok(out)
+            }
+            ".u32" | ".long" => {
+                let mut out = vec![DataItem::U32(self.parse_signed_int()? as u32)];
+                while self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    out.push(DataItem::U32(self.parse_signed_int()? as u32));
+                }
+                Ok(out)
+            }
+            ".u64" | ".quad" => {
+                let mut out = vec![DataItem::U64(self.parse_signed_int()? as u64)];
+                while self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    out.push(DataItem::U64(self.parse_signed_int()? as u64));
+                }
+                Ok(out)
+            }
+            ".zero" => Ok(vec![DataItem::Zero(self.parse_signed_int()? as usize)]),
             ".ascii" => match self.bump().kind {
-                TokenKind::Str(s) => Ok(DataItem::Ascii(s)),
+                TokenKind::Str(s) => Ok(vec![DataItem::Ascii(s)]),
                 other => Err(AsmaError::single(AsmaDiag::error(
                     "M1003",
                     format!("expected string literal after '.ascii', found {other:?}"),
@@ -948,7 +977,17 @@ impl Parser {
 fn is_data_directive(s: &str) -> bool {
     matches!(
         s,
-        ".align" | ".u8" | ".u16" | ".u32" | ".u64" | ".zero" | ".ascii"
+        ".align"
+            | ".u8"
+            | ".byte"
+            | ".u16"
+            | ".word"
+            | ".u32"
+            | ".long"
+            | ".u64"
+            | ".quad"
+            | ".zero"
+            | ".ascii"
     )
 }
 
