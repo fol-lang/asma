@@ -252,9 +252,17 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         return fx;
     }
     if m == "cpuid" {
+        fx.reads.push(regs::gpr64(0));
+        fx.reads.push(regs::gpr64(1));
         for id in [0u8, 1, 2, 3] {
             fx.writes.push(regs::gpr64(id));
         }
+        return fx;
+    }
+    if m == "xgetbv" {
+        fx.reads.push(regs::gpr64(1));
+        fx.writes.push(regs::gpr64(0));
+        fx.writes.push(regs::gpr64(2));
         return fx;
     }
     if m == "syscall" {
@@ -302,8 +310,8 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         && !matches!(
             m,
             "mov" | "movzx" | "movsx" | "movsxd" | "lea" | "movss" | "movsd" | "movaps" | "movups"
-                | "movapd" | "movupd" | "movdqa" | "movdqu" | "movq" | "movd" | "pshufd" | "pshufhw"
-                | "pshuflw" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
+                | "movapd" | "movupd" | "movdqa" | "movdqu" | "movq" | "movd" | "pmovmskb"
+                | "pshufd" | "pshufhw" | "pshuflw" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
                 | "cvtss2sd" | "cvtsd2ss" | "cvtsi2sd" | "cvtsi2ss" | "cvttsd2si" | "cvttss2si"
         )
         && !m.starts_with("set");

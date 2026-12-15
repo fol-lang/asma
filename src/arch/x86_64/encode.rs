@@ -171,6 +171,10 @@ pub fn encode_inst(
             out.extend_from_slice(&[0x0f, 0xa2]);
             return Ok(done(out, None, None));
         }
+        "xgetbv" if ops.is_empty() => {
+            out.extend_from_slice(&[0x0f, 0x01, 0xd0]);
+            return Ok(done(out, None, None));
+        }
         "ud2" if ops.is_empty() => {
             out.extend_from_slice(&[0x0f, 0x0b]);
             return Ok(done(out, None, None));
@@ -1308,11 +1312,28 @@ fn try_encode_sse(
         "mulpd" => Some((Some(0x66), 0x59)),
         "pxor" => Some((Some(0x66), 0xef)),
         "pand" => Some((Some(0x66), 0xdb)),
+        "pandn" => Some((Some(0x66), 0xdf)),
         "por" => Some((Some(0x66), 0xeb)),
+        "paddb" => Some((Some(0x66), 0xfc)),
+        "paddw" => Some((Some(0x66), 0xfd)),
         "paddd" => Some((Some(0x66), 0xfe)),
         "paddq" => Some((Some(0x66), 0xd4)),
+        "psubb" => Some((Some(0x66), 0xf8)),
+        "psubw" => Some((Some(0x66), 0xf9)),
         "psubd" => Some((Some(0x66), 0xfa)),
         "psubq" => Some((Some(0x66), 0xfb)),
+        "pcmpeqb" => Some((Some(0x66), 0x74)),
+        "pcmpeqw" => Some((Some(0x66), 0x75)),
+        "pcmpeqd" => Some((Some(0x66), 0x76)),
+        "pcmpgtb" => Some((Some(0x66), 0x64)),
+        "punpcklbw" => Some((Some(0x66), 0x60)),
+        "punpcklwd" => Some((Some(0x66), 0x61)),
+        "punpckhbw" => Some((Some(0x66), 0x68)),
+        "punpckhwd" => Some((Some(0x66), 0x69)),
+        "packuswb" => Some((Some(0x66), 0x67)),
+        "pmullw" => Some((Some(0x66), 0xd5)),
+        "pminub" => Some((Some(0x66), 0xda)),
+        "pmaxub" => Some((Some(0x66), 0xde)),
         "movhlps" => Some((None, 0x12)),
         "unpcklps" => Some((None, 0x14)),
         "unpcklpd" => Some((Some(0x66), 0x14)),
@@ -1434,7 +1455,43 @@ fn try_encode_sse(
         }
     }
 
-    // movq / movd between GPR and XMM
+    // pmovmskb r32/r64, xmm
+    if m == "pmovmskb" {
+        if let [Operand::Reg(dst), Operand::Reg(src)] = ops {
+            if dst.class == RegClass::Gpr && matches!(dst.width, 32 | 64) && src.class == RegClass::Vec && src.width == 128 {
+                out.push(0x66);
+                emit_rex_rm(out, dst.width == 64, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, 0xd7, modrm(3, dst.id, src.id)]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+        }
+        return Err(err("M1011", "pmovmskb expects (r32/r64, xmm)", span));
+    }
+
+    // SSE2 packed integer shift by imm8: psrlw/psraw/psllw/psrld/psrad/pslld/psrlq/psllq
+    if let Some((op2, ext)) = match m {
+        "psrlw" => Some((0x71u8, 2u8)),
+        "psraw" => Some((0x71, 4)),
+        "psllw" => Some((0x71, 6)),
+        "psrld" => Some((0x72, 2)),
+        "psrad" => Some((0x72, 4)),
+        "pslld" => Some((0x72, 6)),
+        "psrlq" => Some((0x73, 2)),
+        "psllq" => Some((0x73, 6)),
+        _ => None,
+    } {
+        if let [Operand::Reg(dst), Operand::Imm(imm)] = ops {
+            if dst.class == RegClass::Vec && dst.width == 128 {
+                out.push(0x66);
+                emit_rex_rm(out, false, None, Some(dst), None, span)?;
+                out.extend_from_slice(&[0x0f, op2, modrm(3, ext, dst.id), *imm as u8]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+        }
+        return Err(err("M1011", format!("{m} expects (xmm, imm8)"), span));
+    }
+
+    // movq / movd between GPR/mem and XMM
     if matches!(m, "movq" | "movd") {
         let rex_w = m == "movq";
         match ops {
@@ -1453,6 +1510,26 @@ fn try_encode_sse(
                 emit_rex_rm(out, rex_w, Some(src), Some(dst), None, span)?;
                 out.extend_from_slice(&[0x0f, 0x7e, modrm(3, src.id, dst.id)]);
                 return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            [Operand::Reg(dst), Operand::Mem(mem)] if dst.class == RegClass::Vec => {
+                if rex_w {
+                    out.push(0xf3);
+                    emit_rex_mem(out, false, Some(dst), mem, span)?;
+                    out.extend_from_slice(&[0x0f, 0x7e]);
+                } else {
+                    out.push(0x66);
+                    emit_rex_mem(out, false, Some(dst), mem, span)?;
+                    out.extend_from_slice(&[0x0f, 0x6e]);
+                }
+                emit_mem_operands(out, dst.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            [Operand::Mem(mem), Operand::Reg(src)] if src.class == RegClass::Vec => {
+                out.push(0x66);
+                emit_rex_mem(out, false, Some(src), mem, span)?;
+                out.extend_from_slice(&[0x0f, if rex_w { 0xd6 } else { 0x7e }]);
+                emit_mem_operands(out, src.id, mem, 0, &mut reloc, span)?;
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
             }
             _ => {}
         }
@@ -1591,9 +1668,10 @@ fn try_encode_sse(
         }
     }
 
-    // aesenc / aesenclast / aesdec / aesdeclast (AES-NI)
+    // pshufb (SSSE3) & aesenc / aesenclast / aesdec / aesdeclast (AES-NI)
     if let Some(op3) = match m {
-        "aesenc" => Some(0xdcu8),
+        "pshufb" => Some(0x00u8),
+        "aesenc" => Some(0xdc),
         "aesenclast" => Some(0xdd),
         "aesdec" => Some(0xde),
         "aesdeclast" => Some(0xdf),

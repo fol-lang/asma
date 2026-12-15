@@ -830,3 +830,94 @@ fn fp_ops() {
     let re_bytes = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
     assert_eq!(&re_bytes, bytes, "RV64 FP round3 roundtrip mismatch:\n{re_src}");
 }
+
+#[test]
+fn x86_64_byte_word_sse2_ssse3_avx2_and_xgetbv_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let intel = "\
+xgetbv\n\
+pcmpeqb xmm0, xmm1\n\
+pcmpeqb xmm8, [rdi + 16]\n\
+pcmpgtb xmm2, xmm3\n\
+pcmpeqw xmm4, xmm5\n\
+pcmpeqd xmm6, xmm7\n\
+pmovmskb eax, xmm0\n\
+pmovmskb r10d, xmm12\n\
+pshufb xmm0, xmm1\n\
+pshufb xmm9, [rsi]\n\
+punpcklbw xmm0, xmm1\n\
+punpckhbw xmm2, xmm3\n\
+punpcklwd xmm4, xmm5\n\
+punpckhwd xmm6, xmm7\n\
+pmullw xmm0, xmm1\n\
+packuswb xmm2, xmm3\n\
+paddb xmm0, xmm1\n\
+psubb xmm2, xmm3\n\
+paddw xmm4, xmm5\n\
+psubw xmm6, xmm7\n\
+pandn xmm0, xmm1\n\
+pminub xmm2, xmm3\n\
+pmaxub xmm4, xmm5\n\
+psrlw xmm0, 8\n\
+psraw xmm9, 4\n\
+psllw xmm1, 3\n\
+psrld xmm2, 16\n\
+psrad xmm3, 7\n\
+pslld xmm4, 5\n\
+psrlq xmm5, 32\n\
+psllq xmm10, 1\n\
+movd xmm0, [rdi]\n\
+movd [rsi], xmm0\n\
+movq xmm1, [rdi + 8]\n\
+movq [rsi + 8], xmm1\n\
+vpbroadcastb ymm0, xmm1\n\
+vpbroadcastb ymm8, [rdi]\n\
+vpbroadcastb xmm2, xmm3\n\
+vpbroadcastw ymm4, xmm5\n\
+vpbroadcastd ymm6, [rsi + 4]\n\
+vpbroadcastq ymm7, xmm0\n\
+vpcmpeqb ymm0, ymm1, ymm2\n\
+vpcmpeqb ymm8, ymm9, [rdi + 32]\n\
+vpcmpgtb ymm3, ymm4, ymm5\n\
+vpcmpeqw ymm6, ymm7, ymm0\n\
+vpcmpeqd ymm1, ymm2, ymm3\n\
+vpmovmskb eax, ymm0\n\
+vpmovmskb r11d, ymm12\n\
+vpmovmskb ecx, xmm5\n\
+vpshufb ymm0, ymm1, ymm2\n\
+vpshufb ymm9, ymm10, [rsi]\n\
+vpunpcklbw ymm0, ymm1, ymm2\n\
+vpunpckhbw ymm3, ymm4, ymm5\n\
+vpunpcklwd ymm6, ymm7, ymm8\n\
+vpunpckhwd ymm9, ymm10, ymm11\n\
+vpmullw ymm0, ymm1, ymm2\n\
+vpackuswb ymm3, ymm4, ymm5\n\
+vpaddb ymm0, ymm1, ymm2\n\
+vpsubb ymm3, ymm4, ymm5\n\
+vpaddw ymm6, ymm7, ymm8\n\
+vpsubw ymm9, ymm10, ymm11\n\
+vpandn ymm0, ymm1, ymm2\n\
+vpminub ymm3, ymm4, ymm5\n\
+vpmaxub ymm6, ymm7, ymm8\n\
+vpsrlw ymm0, ymm1, 8\n\
+vpsraw ymm8, ymm9, 4\n\
+vpsllw ymm2, ymm3, 3\n\
+vpsrld ymm4, ymm5, 16\n\
+vpsrad ymm6, ymm7, 7\n\
+vpslld ymm10, ymm11, 5\n\
+vpsrlq ymm0, ymm1, 32\n\
+vpsllq ymm12, ymm13, 1\n\
+vpshufd ymm0, ymm1, 0xee\n";
+    let expected = clang_assemble_x86(intel);
+    let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{intel}}}\n");
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "x86_64 byte/word SIMD mismatch vs clang");
+
+    let decoded = x86_64::disassemble_bytes(&got).expect("decode byte/word SIMD");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "x86_64 byte/word SIMD roundtrip mismatch:\n{re_src}");
+}

@@ -498,6 +498,17 @@ fn decode_0f(
 ) -> Result<(Instruction, usize), AsmaError> {
     let op2 = read_u8(buf, &mut i, base_off)?;
     match op2 {
+        0x01 => {
+            let b = read_u8(buf, &mut i, base_off)?;
+            if b == 0xd0 {
+                return Ok((Instruction::new(Arch::X86_64, "xgetbv", vec![]), i));
+            }
+            return Err(AsmaError::single(AsmaDiag::error(
+                "M1021",
+                format!("unknown 0x0f 0x01 0x{b:02x} at offset 0x{base_off:x}"),
+                None,
+            )));
+        }
         0x05 => return Ok((Instruction::new(Arch::X86_64, "syscall", vec![]), i)),
         0x0b => return Ok((Instruction::new(Arch::X86_64, "ud2", vec![]), i)),
         0x31 => return Ok((Instruction::new(Arch::X86_64, "rdtsc", vec![]), i)),
@@ -535,6 +546,13 @@ fn decode_0f(
                     attach_size_hint(&mut rm_op, src_w);
                     let dst = Operand::Reg(make_gpr(reg_id, dst_w, p.rex.is_some()));
                     return Ok((Instruction::new(Arch::X86_64, "crc32", vec![dst, rm_op]), i));
+                }
+                0x00 if p.op_size_66 => {
+                    let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+                    return Ok((
+                        Instruction::new(Arch::X86_64, "pshufb", vec![Operand::Reg(xmm(reg_id)), rm_op]),
+                        i,
+                    ));
                 }
                 0xdc..=0xdf if p.op_size_66 => {
                     let mnem = match op3 {
@@ -690,6 +708,51 @@ fn decode_0f(
                 i,
             ));
         }
+        0x7e if p.rep_f3 => {
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            return Ok((
+                Instruction::new(Arch::X86_64, "movq", vec![Operand::Reg(xmm(reg_id)), rm_op]),
+                i,
+            ));
+        }
+        0xd6 if p.op_size_66 => {
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            return Ok((
+                Instruction::new(Arch::X86_64, "movq", vec![rm_op, Operand::Reg(xmm(reg_id))]),
+                i,
+            ));
+        }
+        0xd7 if p.op_size_66 => {
+            let w = if p.rex_w() { 64 } else { 32 };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let dst = Operand::Reg(make_gpr(reg_id, w, p.rex.is_some()));
+            return Ok((Instruction::new(Arch::X86_64, "pmovmskb", vec![dst, rm_op]), i));
+        }
+        0x71 | 0x72 | 0x73 if p.op_size_66 => {
+            let (ext, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            let mnem = match (op2, ext & 7) {
+                (0x71, 2) => "psrlw",
+                (0x71, 4) => "psraw",
+                (0x71, 6) => "psllw",
+                (0x72, 2) => "psrld",
+                (0x72, 4) => "psrad",
+                (0x72, 6) => "pslld",
+                (0x73, 2) => "psrlq",
+                (0x73, 6) => "psllq",
+                _ => {
+                    return Err(AsmaError::single(AsmaDiag::error(
+                        "M1021",
+                        format!("unsupported SSE shift 0x0f 0x{op2:02x}/{} at 0x{base_off:x}", ext & 7),
+                        None,
+                    )));
+                }
+            };
+            return Ok((
+                Instruction::new(Arch::X86_64, mnem, vec![rm_op, Operand::Imm(imm)]),
+                i,
+            ));
+        }
         0x2a if p.rep_f3 || p.repne_f2 => {
             let mnem = if p.repne_f2 { "cvtsi2sd" } else { "cvtsi2ss" };
             let w = if p.rex_w() { 64 } else { 32 };
@@ -769,8 +832,9 @@ fn decode_0f(
             ));
         }
         0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x55 | 0x56 | 0x57
-        | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x6f | 0x7c | 0x7f | 0xd4 | 0xdb | 0xeb | 0xef
-        | 0xfa | 0xfb | 0xfe => {
+        | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x60 | 0x61 | 0x64 | 0x67 | 0x68 | 0x69 | 0x6f
+        | 0x74 | 0x75 | 0x76 | 0x7c | 0x7f | 0xd4 | 0xd5 | 0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef
+        | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe => {
             let (mnem, store) = match (op2, p.rep_f3, p.repne_f2, p.op_size_66) {
                 (0x10, true, _, _) => ("movss", false),
                 (0x11, true, _, _) => ("movss", true),
@@ -827,11 +891,28 @@ fn decode_0f(
                 (0x5f, true, _, _) => ("maxss", false),
                 (0x5f, _, true, _) => ("maxsd", false),
                 (0xd4, _, _, true) => ("paddq", false),
+                (0xd5, _, _, true) => ("pmullw", false),
+                (0xda, _, _, true) => ("pminub", false),
                 (0xdb, _, _, true) => ("pand", false),
+                (0xde, _, _, true) => ("pmaxub", false),
+                (0xdf, _, _, true) => ("pandn", false),
                 (0xeb, _, _, true) => ("por", false),
                 (0xef, _, _, true) => ("pxor", false),
+                (0x60, _, _, true) => ("punpcklbw", false),
+                (0x61, _, _, true) => ("punpcklwd", false),
+                (0x64, _, _, true) => ("pcmpgtb", false),
+                (0x67, _, _, true) => ("packuswb", false),
+                (0x68, _, _, true) => ("punpckhbw", false),
+                (0x69, _, _, true) => ("punpckhwd", false),
+                (0x74, _, _, true) => ("pcmpeqb", false),
+                (0x75, _, _, true) => ("pcmpeqw", false),
+                (0x76, _, _, true) => ("pcmpeqd", false),
+                (0xf8, _, _, true) => ("psubb", false),
+                (0xf9, _, _, true) => ("psubw", false),
                 (0xfa, _, _, true) => ("psubd", false),
                 (0xfb, _, _, true) => ("psubq", false),
+                (0xfc, _, _, true) => ("paddb", false),
+                (0xfd, _, _, true) => ("paddw", false),
                 (0xfe, _, _, true) => ("paddd", false),
                 _ => {
                     return Err(AsmaError::single(AsmaDiag::error(
