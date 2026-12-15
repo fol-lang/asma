@@ -224,6 +224,12 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
         return fx;
     }
+    if m == "leave" {
+        fx.reads.push(regs::gpr64(5));
+        fx.writes.push(regs::gpr64(4));
+        fx.writes.push(regs::gpr64(5));
+        return fx;
+    }
     if matches!(m, "mul" | "div" | "idiv") || (m == "imul" && ops.len() == 1) {
         fx.clobbers_flags = true;
         fx.reads.push(regs::gpr64(0));
@@ -296,7 +302,8 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         && !matches!(
             m,
             "mov" | "movzx" | "movsx" | "movsxd" | "lea" | "movss" | "movsd" | "movaps" | "movups"
-                | "movdqa" | "movdqu" | "movq" | "movd" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
+                | "movapd" | "movupd" | "movdqa" | "movdqu" | "movq" | "movd" | "pshufd" | "pshufhw"
+                | "pshuflw" | "popcnt" | "lzcnt" | "tzcnt" | "bsf" | "bsr"
                 | "cvtss2sd" | "cvtsd2ss" | "cvtsi2sd" | "cvtsi2ss" | "cvttsd2si" | "cvttss2si"
         )
         && !m.starts_with("set");

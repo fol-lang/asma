@@ -1296,6 +1296,8 @@ fn try_encode_sse(
         "xorpd" => Some((Some(0x66), 0x57)),
         "andps" => Some((None, 0x54)),
         "andpd" => Some((Some(0x66), 0x54)),
+        "andnps" => Some((None, 0x55)),
+        "andnpd" => Some((Some(0x66), 0x55)),
         "orps" => Some((None, 0x56)),
         "orpd" => Some((Some(0x66), 0x56)),
         "addps" => Some((None, 0x58)),
@@ -1342,6 +1344,47 @@ fn try_encode_sse(
                 return Ok(Some(done(std::mem::take(out), reloc, None)));
             }
             _ => return Err(err("M1011", format!("invalid SSE operands for {m}"), span)),
+        }
+    }
+
+    // SSE imm8 ops: cmpsd/cmpss/cmppd/cmpps, pshufd/pshufhw/pshuflw, shufps/shufpd
+    let sse_imm8: Option<(Option<u8>, u8)> = match m {
+        "cmpps" => Some((None, 0xc2)),
+        "cmppd" => Some((Some(0x66), 0xc2)),
+        "cmpss" => Some((Some(0xf3), 0xc2)),
+        "cmpsd" => Some((Some(0xf2), 0xc2)),
+        "pshufd" => Some((Some(0x66), 0x70)),
+        "pshufhw" => Some((Some(0xf3), 0x70)),
+        "pshuflw" => Some((Some(0xf2), 0x70)),
+        "shufps" => Some((None, 0xc6)),
+        "shufpd" => Some((Some(0x66), 0xc6)),
+        _ => None,
+    };
+    if let Some((prefix, op2)) = sse_imm8 {
+        match ops {
+            [Operand::Reg(dst), Operand::Reg(src), Operand::Imm(imm)]
+                if dst.class == RegClass::Vec && src.class == RegClass::Vec =>
+            {
+                if let Some(p) = prefix {
+                    out.push(p);
+                }
+                emit_rex_rm(out, false, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, op2, modrm(3, dst.id, src.id), *imm as u8]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            [Operand::Reg(dst), Operand::Mem(mem), Operand::Imm(imm)]
+                if dst.class == RegClass::Vec =>
+            {
+                if let Some(p) = prefix {
+                    out.push(p);
+                }
+                emit_rex_mem(out, false, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, op2]);
+                emit_mem_operands(out, dst.id, mem, 1, &mut reloc, span)?;
+                out.push(*imm as u8);
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            _ => return Err(err("M1011", format!("invalid SSE imm8 operands for {m}"), span)),
         }
     }
 

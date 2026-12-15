@@ -569,7 +569,7 @@ impl Parser {
                     }
                     if matches!(
                         mnemonic,
-                        "csel" | "csinc" | "csinv" | "csneg" | "cset" | "csetm" | "cinc" | "cinv" | "cneg"
+                        "csel" | "csinc" | "csinv" | "csneg" | "cset" | "csetm" | "cinc" | "cinv" | "cneg" | "fcsel"
                     ) && op_idx >= 1
                     {
                         if let Some(cc) = CondCode::parse(&lower) {

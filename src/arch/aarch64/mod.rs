@@ -203,7 +203,7 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
     if m.ends_with('s') && matches!(m, "adds" | "subs" | "ands" | "negs") {
         fx.clobbers_flags = true;
     }
-    if matches!(m, "csel" | "csinc" | "csinv" | "csneg" | "cset" | "cneg") {
+    if matches!(m, "csel" | "csinc" | "csinv" | "csneg" | "cset" | "cneg" | "fcsel") {
         fx.reads_flags = true;
     }
     fx

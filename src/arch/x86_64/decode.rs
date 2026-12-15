@@ -373,6 +373,19 @@ fn decode_one(buf: &[u8], base_off: usize) -> Result<(Instruction, usize), AsmaE
             let (_, rm_op) = decode_modrm(buf, &mut i, p, 64, false, base_off)?;
             return Ok((Instruction::new(Arch::X86_64, "pop", vec![rm_op]), i));
         }
+        0xa8 | 0xa9 => {
+            let width = p.gpr_width(op == 0xa8);
+            let acc = make_gpr(0, width, p.rex.is_some());
+            let imm = match width {
+                8 => read_u8(buf, &mut i, base_off)? as i64,
+                16 => read_u16(buf, &mut i, base_off)? as i64,
+                _ => read_i32(buf, &mut i, base_off)? as i64,
+            };
+            return Ok((
+                Instruction::new(Arch::X86_64, "test", vec![Operand::Reg(acc), Operand::Imm(imm)]),
+                i,
+            ));
+        }
         0xc6 | 0xc7 => {
             let width = p.gpr_width(op == 0xc6);
             let (_, mut rm_op) = decode_modrm(buf, &mut i, p, width, false, base_off)?;
@@ -702,7 +715,60 @@ fn decode_0f(
                 i,
             ));
         }
-        0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x56 | 0x57
+        0x70 if p.op_size_66 || p.rep_f3 || p.repne_f2 => {
+            let mnem = if p.op_size_66 {
+                "pshufd"
+            } else if p.rep_f3 {
+                "pshufhw"
+            } else {
+                "pshuflw"
+            };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            return Ok((
+                Instruction::new(
+                    Arch::X86_64,
+                    mnem,
+                    vec![Operand::Reg(xmm(reg_id)), rm_op, Operand::Imm(imm)],
+                ),
+                i,
+            ));
+        }
+        0xc2 => {
+            let mnem = if p.repne_f2 {
+                "cmpsd"
+            } else if p.rep_f3 {
+                "cmpss"
+            } else if p.op_size_66 {
+                "cmppd"
+            } else {
+                "cmpps"
+            };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            return Ok((
+                Instruction::new(
+                    Arch::X86_64,
+                    mnem,
+                    vec![Operand::Reg(xmm(reg_id)), rm_op, Operand::Imm(imm)],
+                ),
+                i,
+            ));
+        }
+        0xc6 => {
+            let mnem = if p.op_size_66 { "shufpd" } else { "shufps" };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            return Ok((
+                Instruction::new(
+                    Arch::X86_64,
+                    mnem,
+                    vec![Operand::Reg(xmm(reg_id)), rm_op, Operand::Imm(imm)],
+                ),
+                i,
+            ));
+        }
+        0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x55 | 0x56 | 0x57
         | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x6f | 0x7c | 0x7f | 0xd4 | 0xdb | 0xeb | 0xef
         | 0xfa | 0xfb | 0xfe => {
             let (mnem, store) = match (op2, p.rep_f3, p.repne_f2, p.op_size_66) {
@@ -736,6 +802,8 @@ fn decode_0f(
                 (0x51, _, true, _) => ("sqrtsd", false),
                 (0x54, _, _, true) => ("andpd", false),
                 (0x54, _, _, false) => ("andps", false),
+                (0x55, _, _, true) => ("andnpd", false),
+                (0x55, _, _, false) => ("andnps", false),
                 (0x56, _, _, true) => ("orpd", false),
                 (0x56, _, _, false) => ("orps", false),
                 (0x57, _, _, true) => ("xorpd", false),

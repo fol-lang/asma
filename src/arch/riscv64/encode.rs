@@ -536,9 +536,11 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
     if let Some((opc, fmt)) = match m {
         "fmadd.s" => Some((0x43u32, 0u32)),
         "fmsub.s" => Some((0x47, 0)),
+        "fnmsub.s" => Some((0x4b, 0)),
         "fnmadd.s" => Some((0x4f, 0)),
         "fmadd.d" => Some((0x43, 1)),
         "fmsub.d" => Some((0x47, 1)),
+        "fnmsub.d" => Some((0x4b, 1)),
         "fnmadd.d" => Some((0x4f, 1)),
         _ => None,
     } {
@@ -621,6 +623,16 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
         "fsub.d" => Some((0x05, 7)),
         "fmul.d" => Some((0x09, 7)),
         "fdiv.d" => Some((0x0d, 7)),
+        "fsgnj.s" => Some((0x10, 0)),
+        "fsgnjn.s" => Some((0x10, 1)),
+        "fsgnjx.s" => Some((0x10, 2)),
+        "fsgnj.d" => Some((0x11, 0)),
+        "fsgnjn.d" => Some((0x11, 1)),
+        "fsgnjx.d" => Some((0x11, 2)),
+        "fmin.s" => Some((0x14, 0)),
+        "fmax.s" => Some((0x14, 1)),
+        "fmin.d" => Some((0x15, 0)),
+        "fmax.d" => Some((0x15, 1)),
         "feq.d" => Some((0x51, 2)),
         "flt.d" => Some((0x51, 1)),
         "fle.d" => Some((0x51, 0)),
@@ -634,13 +646,45 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
         }
         return Err(err("M1011", format!("{m} expects 3 register operands"), span));
     }
+    if let Some((f7, f3)) = match m {
+        "fmv.s" => Some((0x10u32, 0u32)),
+        "fneg.s" => Some((0x10, 1)),
+        "fabs.s" => Some((0x10, 2)),
+        "fmv.d" => Some((0x11, 0)),
+        "fneg.d" => Some((0x11, 1)),
+        "fabs.d" => Some((0x11, 2)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(rs1)] = ops {
+            return Ok(Some(enc_r(0x53, rn(rd), f3, rn(rs1), rn(rs1), f7)));
+        }
+        return Err(err("M1011", format!("{m} expects 2 register operands"), span));
+    }
     if let Some((f7, rs2, f3)) = match m {
         "fsqrt.s" => Some((0x2cu32, 0u32, 7u32)),
         "fsqrt.d" => Some((0x2d, 0, 7)),
+        "fcvt.s.d" => Some((0x20, 1, 7)),
+        "fcvt.d.s" => Some((0x21, 0, 7)),
+        "fmv.x.w" => Some((0x70, 0, 0)),
+        "fmv.w.x" => Some((0x78, 0, 0)),
         "fmv.x.d" => Some((0x71, 0, 0)),
         "fmv.d.x" => Some((0x79, 0, 0)),
-        "fcvt.d.l" => Some((0x69, 2, 7)),
+        "fcvt.w.s" => Some((0x60, 0, 7)),
+        "fcvt.wu.s" => Some((0x60, 1, 7)),
+        "fcvt.l.s" => Some((0x60, 2, 7)),
+        "fcvt.lu.s" => Some((0x60, 3, 7)),
+        "fcvt.w.d" => Some((0x61, 0, 7)),
+        "fcvt.wu.d" => Some((0x61, 1, 7)),
         "fcvt.l.d" => Some((0x61, 2, 7)),
+        "fcvt.lu.d" => Some((0x61, 3, 7)),
+        "fcvt.s.w" => Some((0x68, 0, 7)),
+        "fcvt.s.wu" => Some((0x68, 1, 7)),
+        "fcvt.s.l" => Some((0x68, 2, 7)),
+        "fcvt.s.lu" => Some((0x68, 3, 7)),
+        "fcvt.d.w" => Some((0x69, 0, 7)),
+        "fcvt.d.wu" => Some((0x69, 1, 7)),
+        "fcvt.d.l" => Some((0x69, 2, 7)),
+        "fcvt.d.lu" => Some((0x69, 3, 7)),
         _ => None,
     } {
         if let [Operand::Reg(rd), Operand::Reg(rs1)] = ops {

@@ -394,27 +394,61 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             Ok(Instruction::new(Arch::Riscv64, mnem, ops))
         }
         0x53 => {
-            let mnem = match (f7, f3) {
-                (0x00, _) => "fadd.s",
-                (0x04, _) => "fsub.s",
-                (0x08, _) => "fmul.s",
-                (0x0c, _) => "fdiv.s",
-                (0x01, _) => "fadd.d",
-                (0x05, _) => "fsub.d",
-                (0x09, _) => "fmul.d",
-                (0x0d, _) => "fdiv.d",
-                (0x2c, _) => "fsqrt.s",
-                (0x2d, _) => "fsqrt.d",
-                (0x50, 2) => "feq.s",
-                (0x50, 1) => "flt.s",
-                (0x50, 0) => "fle.s",
-                (0x51, 2) => "feq.d",
-                (0x51, 1) => "flt.d",
-                (0x51, 0) => "fle.d",
-                (0x71, 0) => "fmv.x.d",
-                (0x79, 0) => "fmv.d.x",
-                (0x69, _) => "fcvt.d.l",
-                (0x61, _) => "fcvt.l.d",
+            let mnem = match (f7, f3, rs2) {
+                (0x00, _, _) => "fadd.s",
+                (0x04, _, _) => "fsub.s",
+                (0x08, _, _) => "fmul.s",
+                (0x0c, _, _) => "fdiv.s",
+                (0x01, _, _) => "fadd.d",
+                (0x05, _, _) => "fsub.d",
+                (0x09, _, _) => "fmul.d",
+                (0x0d, _, _) => "fdiv.d",
+                (0x10, 0, _) if rs1 == rs2 => "fmv.s",
+                (0x10, 1, _) if rs1 == rs2 => "fneg.s",
+                (0x10, 2, _) if rs1 == rs2 => "fabs.s",
+                (0x10, 0, _) => "fsgnj.s",
+                (0x10, 1, _) => "fsgnjn.s",
+                (0x10, 2, _) => "fsgnjx.s",
+                (0x11, 0, _) if rs1 == rs2 => "fmv.d",
+                (0x11, 1, _) if rs1 == rs2 => "fneg.d",
+                (0x11, 2, _) if rs1 == rs2 => "fabs.d",
+                (0x11, 0, _) => "fsgnj.d",
+                (0x11, 1, _) => "fsgnjn.d",
+                (0x11, 2, _) => "fsgnjx.d",
+                (0x14, 0, _) => "fmin.s",
+                (0x14, 1, _) => "fmax.s",
+                (0x15, 0, _) => "fmin.d",
+                (0x15, 1, _) => "fmax.d",
+                (0x20, _, 1) => "fcvt.s.d",
+                (0x21, _, 0) => "fcvt.d.s",
+                (0x2c, _, _) => "fsqrt.s",
+                (0x2d, _, _) => "fsqrt.d",
+                (0x50, 2, _) => "feq.s",
+                (0x50, 1, _) => "flt.s",
+                (0x50, 0, _) => "fle.s",
+                (0x51, 2, _) => "feq.d",
+                (0x51, 1, _) => "flt.d",
+                (0x51, 0, _) => "fle.d",
+                (0x60, _, 0) => "fcvt.w.s",
+                (0x60, _, 1) => "fcvt.wu.s",
+                (0x60, _, 2) => "fcvt.l.s",
+                (0x60, _, 3) => "fcvt.lu.s",
+                (0x61, _, 0) => "fcvt.w.d",
+                (0x61, _, 1) => "fcvt.wu.d",
+                (0x61, _, 2) => "fcvt.l.d",
+                (0x61, _, 3) => "fcvt.lu.d",
+                (0x68, _, 0) => "fcvt.s.w",
+                (0x68, _, 1) => "fcvt.s.wu",
+                (0x68, _, 2) => "fcvt.s.l",
+                (0x68, _, 3) => "fcvt.s.lu",
+                (0x69, _, 0) => "fcvt.d.w",
+                (0x69, _, 1) => "fcvt.d.wu",
+                (0x69, _, 2) => "fcvt.d.l",
+                (0x69, _, 3) => "fcvt.d.lu",
+                (0x70, 0, _) => "fmv.x.w",
+                (0x78, 0, _) => "fmv.w.x",
+                (0x71, 0, _) => "fmv.x.d",
+                (0x79, 0, _) => "fmv.d.x",
                 _ => {
                     return Err(AsmaError::single(AsmaDiag::error(
                         "M1021",
@@ -424,9 +458,18 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 }
             };
             let ops = match mnem {
-                "fsqrt.s" | "fsqrt.d" => vec![Operand::Reg(fpr(rd)), Operand::Reg(fpr(rs1))],
-                "fmv.x.d" | "fcvt.l.d" => vec![Operand::Reg(gpr(rd)), Operand::Reg(fpr(rs1))],
-                "fmv.d.x" | "fcvt.d.l" => vec![Operand::Reg(fpr(rd)), Operand::Reg(gpr(rs1))],
+                "fsqrt.s" | "fsqrt.d" | "fcvt.s.d" | "fcvt.d.s" | "fmv.s" | "fneg.s" | "fabs.s"
+                | "fmv.d" | "fneg.d" | "fabs.d" => {
+                    vec![Operand::Reg(fpr(rd)), Operand::Reg(fpr(rs1))]
+                }
+                "fmv.x.w" | "fmv.x.d" | "fcvt.w.s" | "fcvt.wu.s" | "fcvt.l.s" | "fcvt.lu.s"
+                | "fcvt.w.d" | "fcvt.wu.d" | "fcvt.l.d" | "fcvt.lu.d" => {
+                    vec![Operand::Reg(gpr(rd)), Operand::Reg(fpr(rs1))]
+                }
+                "fmv.w.x" | "fmv.d.x" | "fcvt.s.w" | "fcvt.s.wu" | "fcvt.s.l" | "fcvt.s.lu"
+                | "fcvt.d.w" | "fcvt.d.wu" | "fcvt.d.l" | "fcvt.d.lu" => {
+                    vec![Operand::Reg(fpr(rd)), Operand::Reg(gpr(rs1))]
+                }
                 "feq.s" | "flt.s" | "fle.s" | "feq.d" | "flt.d" | "fle.d" => vec![
                     Operand::Reg(gpr(rd)),
                     Operand::Reg(fpr(rs1)),
@@ -448,15 +491,17 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 Ok(Instruction::new(Arch::Riscv64, "ebreak", vec![]))
             }
         }
-        0x43 | 0x47 | 0x4f => {
+        0x43 | 0x47 | 0x4b | 0x4f => {
             let fmt = (w >> 25) & 3;
             let rs3 = ((w >> 27) & 31) as u8;
             let mnem = match (opc, fmt) {
                 (0x43, 0) => "fmadd.s",
                 (0x47, 0) => "fmsub.s",
+                (0x4b, 0) => "fnmsub.s",
                 (0x4f, 0) => "fnmadd.s",
                 (0x43, 1) => "fmadd.d",
                 (0x47, 1) => "fmsub.d",
+                (0x4b, 1) => "fnmsub.d",
                 _ => "fnmadd.d",
             };
             Ok(Instruction::new(
@@ -534,18 +579,223 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
 }
 
-/// Decodes common 16-bit RVC compressed instructions into their canonical RV64 equivalents.
+/// Decodes 16-bit RV64C compressed instructions into canonical RV64 instructions.
 fn decode_rvc(hw: u16, pc: usize) -> Result<Instruction, AsmaError> {
     let op = hw & 0x3;
     let f3 = (hw >> 13) & 0x7;
+    let cr = |bits3: u16| -> u8 { ((bits3 & 7) + 8) as u8 };
+    let mem = |base: u8, disp: i64| -> Operand {
+        Operand::Mem(MemAddr {
+            base: Some(gpr(base)),
+            disp,
+            ..MemAddr::default()
+        })
+    };
+
     if hw == 0x0001 {
         return Ok(Instruction::new(Arch::Riscv64, "nop", vec![]));
     }
     if hw == 0x8082 {
         return Ok(Instruction::new(Arch::Riscv64, "ret", vec![]));
     }
+    if hw == 0x9002 {
+        return Ok(Instruction::new(Arch::Riscv64, "ebreak", vec![]));
+    }
+
     match (op, f3) {
-        // C.MV / C.ADD / C.JR / C.JALR
+        // Quadrant 00: c.addi4spn, c.fld, c.lw, c.ld, c.fsd, c.sw, c.sd
+        (0, 0) if hw != 0 => {
+            let rd = cr(hw >> 2);
+            let nzuimm = (((hw >> 11) & 3) << 4)
+                | (((hw >> 7) & 15) << 6)
+                | (((hw >> 6) & 1) << 2)
+                | (((hw >> 5) & 1) << 3);
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "addi",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(2)), Operand::Imm(nzuimm as i64)],
+            ));
+        }
+        (0, 1) | (0, 3) | (0, 5) | (0, 7) => {
+            let r2 = cr(hw >> 2);
+            let r1 = cr(hw >> 7);
+            let disp = ((((hw >> 10) & 7) << 3) | (((hw >> 5) & 3) << 6)) as i64;
+            let (mnem, reg) = match f3 {
+                1 => ("fld", fpr(r2)),
+                3 => ("ld", gpr(r2)),
+                5 => ("fsd", fpr(r2)),
+                _ => ("sd", gpr(r2)),
+            };
+            return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(reg), mem(r1, disp)]));
+        }
+        (0, 2) | (0, 6) => {
+            let r2 = cr(hw >> 2);
+            let r1 = cr(hw >> 7);
+            let disp = ((((hw >> 10) & 7) << 3) | (((hw >> 6) & 1) << 2) | (((hw >> 5) & 1) << 6)) as i64;
+            let mnem = if f3 == 2 { "lw" } else { "sw" };
+            return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(gpr(r2)), mem(r1, disp)]));
+        }
+
+        // Quadrant 01: c.addi, c.addiw, c.li, c.addi16sp/c.lui, c.srli/srai/andi/sub/xor/or/and/subw/addw, c.j, c.beqz, c.bnez
+        (1, 0) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
+            if rd == 0 {
+                return Ok(Instruction::new(Arch::Riscv64, "nop", vec![]));
+            }
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "addi",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(imm)],
+            ));
+        }
+        (1, 1) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "addiw",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(imm)],
+            ));
+        }
+        (1, 2) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "addi",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(0)), Operand::Imm(imm)],
+            ));
+        }
+        (1, 3) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            if rd == 2 {
+                let raw = (((hw >> 12) & 1) << 9)
+                    | (((hw >> 6) & 1) << 4)
+                    | (((hw >> 5) & 1) << 6)
+                    | (((hw >> 3) & 3) << 7)
+                    | (((hw >> 2) & 1) << 5);
+                let nzimm = sext(raw as u32, 10);
+                return Ok(Instruction::new(
+                    Arch::Riscv64,
+                    "addi",
+                    vec![Operand::Reg(gpr(2)), Operand::Reg(gpr(2)), Operand::Imm(nzimm)],
+                ));
+            }
+            let imm20 = (sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6)) & 0xfffff;
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "lui",
+                vec![Operand::Reg(gpr(rd)), Operand::Imm(imm20)],
+            ));
+        }
+        (1, 4) => {
+            let sub2 = (hw >> 10) & 3;
+            let rd = cr(hw >> 7);
+            match sub2 {
+                0 | 1 => {
+                    let shamt = ((((hw >> 12) & 1) << 5) | ((hw >> 2) & 0x1f)) as i64;
+                    let mnem = if sub2 == 0 { "srli" } else { "srai" };
+                    return Ok(Instruction::new(
+                        Arch::Riscv64,
+                        mnem,
+                        vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(shamt)],
+                    ));
+                }
+                2 => {
+                    let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
+                    return Ok(Instruction::new(
+                        Arch::Riscv64,
+                        "andi",
+                        vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(imm)],
+                    ));
+                }
+                _ => {
+                    let rs2 = cr(hw >> 2);
+                    let b12 = (hw >> 12) & 1;
+                    let f2 = (hw >> 5) & 3;
+                    let mnem = match (b12, f2) {
+                        (0, 0) => "sub",
+                        (0, 1) => "xor",
+                        (0, 2) => "or",
+                        (0, 3) => "and",
+                        (1, 0) => "subw",
+                        (1, 1) => "addw",
+                        _ => {
+                            return Err(AsmaError::single(AsmaDiag::error(
+                                "M1021",
+                                format!("unsupported 16-bit RVC ALU instruction 0x{hw:04x} at offset 0x{pc:x}"),
+                                None,
+                            )));
+                        }
+                    };
+                    return Ok(Instruction::new(
+                        Arch::Riscv64,
+                        mnem,
+                        vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Reg(gpr(rs2))],
+                    ));
+                }
+            }
+        }
+        (1, 5) => {
+            let raw = (((hw >> 12) & 1) << 11)
+                | (((hw >> 11) & 1) << 4)
+                | (((hw >> 9) & 3) << 8)
+                | (((hw >> 8) & 1) << 10)
+                | (((hw >> 7) & 1) << 6)
+                | (((hw >> 6) & 1) << 7)
+                | (((hw >> 3) & 7) << 1)
+                | (((hw >> 2) & 1) << 5);
+            let disp = sext(raw as u32, 12);
+            let target = (pc as i64 + disp) as u64;
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "j",
+                vec![Operand::Label(format!(".L_{target:x}"))],
+            ));
+        }
+        (1, 6) | (1, 7) => {
+            let rs1 = cr(hw >> 7);
+            let raw = (((hw >> 12) & 1) << 8)
+                | (((hw >> 10) & 3) << 3)
+                | (((hw >> 5) & 3) << 6)
+                | (((hw >> 3) & 3) << 1)
+                | (((hw >> 2) & 1) << 5);
+            let disp = sext(raw as u32, 9);
+            let target = (pc as i64 + disp) as u64;
+            let mnem = if f3 == 6 { "beq" } else { "bne" };
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                mnem,
+                vec![
+                    Operand::Reg(gpr(rs1)),
+                    Operand::Reg(gpr(0)),
+                    Operand::Label(format!(".L_{target:x}")),
+                ],
+            ));
+        }
+
+        // Quadrant 10: c.slli, c.fldsp, c.lwsp, c.ldsp, c.jr/mv/jalr/add, c.fsdsp, c.swsp, c.sdsp
+        (2, 0) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let shamt = ((((hw >> 12) & 1) << 5) | ((hw >> 2) & 0x1f)) as i64;
+            return Ok(Instruction::new(
+                Arch::Riscv64,
+                "slli",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(shamt)],
+            ));
+        }
+        (2, 1) | (2, 3) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let disp = ((((hw >> 12) & 1) << 5) | (((hw >> 5) & 3) << 3) | (((hw >> 2) & 7) << 6)) as i64;
+            let (mnem, reg) = if f3 == 1 { ("fld", fpr(rd)) } else { ("ld", gpr(rd)) };
+            return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(reg), mem(2, disp)]));
+        }
+        (2, 2) => {
+            let rd = ((hw >> 7) & 31) as u8;
+            let disp = ((((hw >> 12) & 1) << 5) | (((hw >> 4) & 7) << 2) | (((hw >> 2) & 3) << 6)) as i64;
+            return Ok(Instruction::new(Arch::Riscv64, "lw", vec![Operand::Reg(gpr(rd)), mem(2, disp)]));
+        }
         (2, 4) => {
             let bit12 = (hw >> 12) & 1;
             let rd = ((hw >> 7) & 31) as u8;
@@ -560,33 +810,29 @@ fn decode_rvc(hw: u16, pc: usize) -> Result<Instruction, AsmaError> {
                     vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rs2)), Operand::Imm(0)],
                 ));
             }
-            if rd != 0 && rs2 != 0 {
+            if rs2 == 0 {
                 return Ok(Instruction::new(
                     Arch::Riscv64,
-                    "add",
-                    vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Reg(gpr(rs2))],
+                    "jalr",
+                    vec![Operand::Reg(gpr(1)), Operand::Reg(gpr(rd)), Operand::Imm(0)],
                 ));
             }
-        }
-        // C.ADDI
-        (1, 0) => {
-            let rd = ((hw >> 7) & 31) as u8;
-            let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
             return Ok(Instruction::new(
                 Arch::Riscv64,
-                "addi",
-                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Imm(imm)],
+                "add",
+                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(rd)), Operand::Reg(gpr(rs2))],
             ));
         }
-        // C.LI
-        (1, 2) => {
-            let rd = ((hw >> 7) & 31) as u8;
-            let imm = sext((((hw >> 12) & 1) << 5) as u32 | ((hw >> 2) & 0x1f) as u32, 6);
-            return Ok(Instruction::new(
-                Arch::Riscv64,
-                "addi",
-                vec![Operand::Reg(gpr(rd)), Operand::Reg(gpr(0)), Operand::Imm(imm)],
-            ));
+        (2, 5) | (2, 7) => {
+            let rs2 = ((hw >> 2) & 31) as u8;
+            let disp = ((((hw >> 10) & 7) << 3) | (((hw >> 7) & 7) << 6)) as i64;
+            let (mnem, reg) = if f3 == 5 { ("fsd", fpr(rs2)) } else { ("sd", gpr(rs2)) };
+            return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(reg), mem(2, disp)]));
+        }
+        (2, 6) => {
+            let rs2 = ((hw >> 2) & 31) as u8;
+            let disp = ((((hw >> 9) & 15) << 2) | (((hw >> 7) & 3) << 6)) as i64;
+            return Ok(Instruction::new(Arch::Riscv64, "sw", vec![Operand::Reg(gpr(rs2)), mem(2, disp)]));
         }
         _ => {}
     }

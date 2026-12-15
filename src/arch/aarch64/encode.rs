@@ -323,6 +323,34 @@ pub fn encode_inst(
         ));
     }
 
+    // NEON integer vector add / sub
+    if matches!(m, "add" | "sub") {
+        if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
+            if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                let (q, sz) = match rd.arrangement.as_deref() {
+                    Some("8b") => (0u32, 0u32),
+                    Some("16b") => (1, 0),
+                    Some("4h") => (0, 1),
+                    Some("8h") => (1, 1),
+                    Some("2s") => (0, 2),
+                    Some("4s") => (1, 2),
+                    Some("2d") => (1, 3),
+                    _ => return Err(err("M1014", "unsupported NEON arrangement for add/sub", span)),
+                };
+                let u_bit = u32::from(m == "sub");
+                return Ok(word(
+                    (q << 30)
+                        | (u_bit << 29)
+                        | 0x0e20_8400
+                        | (sz << 22)
+                        | (rnum(rm) << 16)
+                        | (rnum(rn) << 5)
+                        | rnum(rd),
+                ));
+            }
+        }
+    }
+
     // add / adds / sub / subs / cmp / cmn / neg / negs
     if matches!(m, "add" | "adds" | "sub" | "subs" | "cmp" | "cmn" | "neg" | "negs") {
         let (op_sub, s_bit, rd, rn, rhs, extra) = match m {
@@ -517,6 +545,25 @@ pub fn encode_inst(
             }
             _ => return Err(err("M1011", format!("invalid operands for {m}"), span)),
         }
+    }
+
+    // Bitfield extract: ubfx, sbfx
+    if matches!(m, "ubfx" | "sbfx") {
+        if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(lsb), Operand::Imm(width)] = ops.as_slice() {
+            let is64 = rd.width == 64;
+            let max_w = if is64 { 64i64 } else { 32i64 };
+            if *lsb < 0 || *width <= 0 || *lsb + *width > max_w {
+                return Err(err("M1012", format!("{m} bitfield range ({lsb}, {width}) out of bounds"), span));
+            }
+            let n = u32::from(is64);
+            let base = if m == "ubfx" { 0x5300_0000u32 } else { 0x1300_0000u32 };
+            let immr = *lsb as u32;
+            let imms = (*lsb + *width - 1) as u32;
+            return Ok(word(
+                sf(rd) | base | (n << 22) | (immr << 16) | (imms << 10) | (rnum(rn) << 5) | rnum(rd),
+            ));
+        }
+        return Err(err("M1011", format!("{m} expects (rd, rn, #lsb, #width)"), span));
     }
 
     // Shifts: lsl, lsr, asr, ror (both reg and immediate)
@@ -735,14 +782,25 @@ pub fn encode_inst(
         }
     }
 
-    // Load / Store pair: ldp, stp
+    // Load / Store pair: ldp, stp (GPR and FP/SIMD)
     if matches!(m, "ldp" | "stp") {
         if let [Operand::Reg(rt1), Operand::Reg(rt2), Operand::Mem(mem)] = ops.as_slice() {
             let Some(base) = &mem.base else {
                 return Err(err("M1011", "ldp/stp requires a base register", span));
             };
-            let is64 = rt1.width == 64;
-            let scale = if is64 { 8i64 } else { 4i64 };
+            let is_fp = matches!(rt1.class, RegClass::Fp | RegClass::Vec);
+            let (opc, scale, v_bit) = if is_fp {
+                match rt1.width {
+                    32 => (0u32, 4i64, 1u32 << 26),
+                    64 => (1u32, 8i64, 1u32 << 26),
+                    128 => (2u32, 16i64, 1u32 << 26),
+                    _ => return Err(err("M1014", "unsupported FP register width for ldp/stp", span)),
+                }
+            } else if rt1.width == 64 {
+                (2u32, 8i64, 0u32)
+            } else {
+                (0u32, 4i64, 0u32)
+            };
             if mem.disp % scale != 0 {
                 return Err(err("M1012", "ldp/stp offset must be aligned to register size", span));
             }
@@ -750,7 +808,6 @@ pub fn encode_inst(
             if !(-64..=63).contains(&imm7) {
                 return Err(err("M1012", "ldp/stp offset out of signed 7-bit scaled range", span));
             }
-            let opc = if is64 { 2u32 } else { 0u32 };
             let l_bit = u32::from(m == "ldp");
             let mode = match mem.index_mode {
                 MemIndexMode::PostIndex => 1u32,
@@ -760,6 +817,7 @@ pub fn encode_inst(
             return Ok(word(
                 (opc << 30)
                     | 0x2800_0000
+                    | v_bit
                     | (mode << 23)
                     | (l_bit << 22)
                     | (((imm7 as u32) & 0x7f) << 15)
@@ -862,8 +920,23 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
                 if rd.class == RegClass::Fp && rd.width == 64 {
                     return Ok(Some(0x2f00_e400 | rnum(rd)));
                 }
+                if rd.class == RegClass::Vec && rd.arrangement.as_deref() == Some("2d") {
+                    return Ok(Some(0x6f00_e400 | rnum(rd)));
+                }
             }
-            return Err(err("M1011", "movi expects (d_reg, #0)", span));
+            return Err(err("M1011", "movi expects (d_reg, #0) or (v_reg.2d, #0)", span));
+        }
+        "addp" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Fp
+                    && rd.width == 64
+                    && rn.class == RegClass::Vec
+                    && rn.arrangement.as_deref() == Some("2d")
+                {
+                    return Ok(Some(0x5ef1_b800 | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", "addp expects (d_reg, v_reg.2d)", span));
         }
         "fmadd" | "fmsub" | "fnmadd" | "fnmsub" => {
             if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), Operand::Reg(ra)] = ops {
@@ -938,21 +1011,64 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
             }
             return Err(err("M1011", "faddp expects (d_reg, v_reg.2d)", span));
         }
-        "fsqrt" => {
+        "fsqrt" | "fneg" | "fabs" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
                 if rd.class == RegClass::Fp && rn.class == RegClass::Fp {
                     let ftype = u32::from(rd.width == 64);
-                    return Ok(Some(0x1e21_c000 | (ftype << 22) | (rnum(rn) << 5) | rnum(rd)));
+                    let base = match m {
+                        "fabs" => 0x1e20_c000u32,
+                        "fneg" => 0x1e21_4000u32,
+                        _ => 0x1e21_c000u32,
+                    };
+                    return Ok(Some(base | (ftype << 22) | (rnum(rn) << 5) | rnum(rd)));
                 }
             }
         }
-        "fcmp" => {
-            if let [Operand::Reg(rn), Operand::Reg(rm)] = ops {
-                if rn.class == RegClass::Fp && rm.class == RegClass::Fp {
-                    let ftype = u32::from(rn.width == 64);
-                    return Ok(Some(0x1e20_2000 | (ftype << 22) | (rnum(rm) << 16) | (rnum(rn) << 5)));
+        "fcvt" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Fp && rd.width != rn.width {
+                    let base = if rd.width == 64 && rn.width == 32 {
+                        0x1e22_c000u32
+                    } else if rd.width == 32 && rn.width == 64 {
+                        0x1e62_4000u32
+                    } else {
+                        return Err(err("M1014", "fcvt supports s <-> d conversions", span));
+                    };
+                    return Ok(Some(base | (rnum(rn) << 5) | rnum(rd)));
                 }
             }
+            return Err(err("M1011", "fcvt expects (d_reg, s_reg) or (s_reg, d_reg)", span));
+        }
+        "fcmp" => match ops {
+            [Operand::Reg(rn), Operand::Reg(rm)]
+                if rn.class == RegClass::Fp && rm.class == RegClass::Fp =>
+            {
+                let ftype = u32::from(rn.width == 64);
+                return Ok(Some(
+                    0x1e20_2000 | (ftype << 22) | (rnum(rm) << 16) | (rnum(rn) << 5),
+                ));
+            }
+            [Operand::Reg(rn), Operand::Imm(0)] if rn.class == RegClass::Fp => {
+                let ftype = u32::from(rn.width == 64);
+                return Ok(Some(0x1e20_2008 | (ftype << 22) | (rnum(rn) << 5)));
+            }
+            _ => {}
+        },
+        "fcsel" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), Operand::Cond(cc)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Fp && rm.class == RegClass::Fp {
+                    let ftype = u32::from(rd.width == 64);
+                    return Ok(Some(
+                        0x1e20_0c00
+                            | (ftype << 22)
+                            | (rnum(rm) << 16)
+                            | (cc.aarch64_bits() << 12)
+                            | (rnum(rn) << 5)
+                            | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", "fcsel expects (fd, fn, fm, cond)", span));
         }
         "cnt" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {

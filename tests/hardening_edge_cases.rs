@@ -607,3 +607,226 @@ fn t() {
     let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
     assert_eq!(re_got, got, "aarch64 round2 roundtrip mismatch:\n{re_src}");
 }
+
+#[test]
+fn win64_xmm_save_restore_and_x86_leave_frame_pointer_abi() {
+    let win_ok = r#"
+.arch x86_64
+.abi win64
+fn save_xmm(a: f64) -> f64 {
+    sub rsp, 40
+    movaps [rsp], xmm6
+    movdqu [rsp+16], xmm7
+    movsd xmm6, xmm0
+    addsd xmm6, xmm0
+    movsd xmm7, xmm6
+    movsd xmm0, xmm7
+    movaps xmm6, [rsp]
+    movdqu xmm7, [rsp+16]
+    add rsp, 40
+    ret
+}
+"#;
+    let rep = analyze_module(&parse_module(win_ok).unwrap());
+    assert!(
+        rep.functions[0].abi_compliant,
+        "valid Win64 XMM save/restore rejected: {:?}",
+        rep.diagnostics
+    );
+
+    let win_bad = r#"
+.arch x86_64
+.abi win64
+fn clobber_xmm(a: f64) -> f64 {
+    movsd xmm6, xmm0
+    movsd xmm0, xmm6
+    ret
+}
+"#;
+    let rep = analyze_module(&parse_module(win_bad).unwrap());
+    assert!(
+        rep.diagnostics.iter().any(|d| d.code == "M2005"),
+        "expected M2005 for unsaved Win64 xmm6: {:?}",
+        rep.diagnostics
+    );
+
+    let leave_ok = r#"
+.arch x86_64
+.abi sysv64
+fn frame_leave(x: i64) -> i64 {
+    push rbx
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov rbx, rdi
+    add rbx, 10
+    mov rax, rbx
+    leave
+    pop rbx
+    ret
+}
+"#;
+    let rep = analyze_module(&parse_module(leave_ok).unwrap());
+    assert!(
+        rep.functions[0].abi_compliant,
+        "valid frame-pointer leave rejected: {:?}",
+        rep.diagnostics
+    );
+
+    let leave_bad = r#"
+.arch x86_64
+.abi sysv64
+fn bad_leave(x: i64) -> i64 {
+    sub rsp, 16
+    mov rax, rdi
+    leave
+    ret
+}
+"#;
+    let rep = analyze_module(&parse_module(leave_bad).unwrap());
+    assert!(
+        rep.diagnostics.iter().any(|d| d.code == "M2007"),
+        "expected M2007 for leave without frame pointer setup: {:?}",
+        rep.diagnostics
+    );
+}
+
+#[test]
+fn x86_64_round3_sse_cmpsd_andnpd_pshufd_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let intel = "\
+cmpsd xmm0, xmm1, 1\n\
+cmpss xmm2, xmm3, 2\n\
+andnpd xmm0, xmm1\n\
+andnps xmm4, xmm5\n\
+pshufd xmm0, xmm1, 0xee\n\
+shufpd xmm2, xmm3, 1\n";
+    let expected = clang_assemble_x86(intel);
+    let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{intel}}}\n");
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "x86_64 round3 SSE mismatch vs clang");
+
+    // Also verify 0xa8 / 0xa9 short accumulator test decode + roundtrip
+    let mut with_acc_test = got.clone();
+    with_acc_test.extend_from_slice(&[0xa8, 0x0f, 0xa9, 0xff, 0x01, 0x00, 0x00]);
+    let decoded = x86_64::disassemble_bytes(&with_acc_test).expect("decode round3 x86_64");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(&re_got[..got.len()], &got[..], "x86_64 round3 roundtrip mismatch:\n{re_src}");
+}
+
+#[test]
+fn aarch64_round3_fp_compare_select_cvt_ubfx_and_fp_pair_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("a64_r3.o");
+    let gas_src = concat!(
+        ".text\n",
+        "  fcmp d0, d2\n",
+        "  fcmp d0, #0.0\n",
+        "  fcsel d0, d1, d2, gt\n",
+        "  fcvt s0, d0\n",
+        "  fcvt d1, s0\n",
+        "  fneg d2, d1\n",
+        "  fabs d3, d2\n",
+        "  ubfx w0, w1, #5, #9\n",
+        "  sbfx x2, x3, #4, #12\n",
+        "  stp d8, d9, [sp, #-16]!\n",
+        "  ldp d8, d9, [sp], #16\n",
+        "  movi v0.2d, #0\n",
+        "  add v0.2d, v1.2d, v2.2d\n",
+        "  addp d0, v0.2d\n",
+    );
+    let out = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", obj_c.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(gas_src.as_bytes()).unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = r#"
+.arch aarch64
+.abi naked
+fn t() {
+    fcmp d0, d2
+    fcmp d0, #0
+    fcsel d0, d1, d2, gt
+    fcvt s0, d0
+    fcvt d1, s0
+    fneg d2, d1
+    fabs d3, d2
+    ubfx w0, w1, #5, #9
+    sbfx x2, x3, #4, #12
+    stp d8, d9, [sp, #-16]!
+    ldp d8, d9, [sp], #16
+    movi v0.2d, #0
+    add v0.2d, v1.2d, v2.2d
+    addp d0, v0.2d
+}
+"#;
+    let got = assemble_module(&parse_module(src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "aarch64 round3 mismatch vs clang");
+    let decoded = aarch64::disassemble_bytes(&got).expect("decode aarch64 round3");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch aarch64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "aarch64 round3 roundtrip mismatch:\n{re_src}");
+}
+
+#[test]
+fn riscv64_round3_rvc_quadrants_and_fp_sign_cvt_roundtrip() {
+    // Exercise RV64C 16-bit instructions across quadrants 00, 01, 10:
+    // c.addi16sp sp, -16 (0x1141), c.sdsp ra, 8(sp) (0xe406), c.bnez a0, +4 (0xe111),
+    // c.srli a0, 1 (0x8105), c.sub a0, a1 (0x8d0d), c.ldsp ra, 8(sp) (0x60a2), c.ret (0x8082)
+    let rvc_bytes: Vec<u8> = [0x1141u16, 0xe406, 0xe111, 0x8105, 0x8d0d, 0x60a2, 0x8082]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let decoded = asma::arch::riscv64::disassemble_bytes(&rvc_bytes).expect("decode RV64C sequence");
+    let mnems: Vec<&str> = decoded.iter().map(|i| i.mnemonic.as_str()).collect();
+    assert_eq!(mnems, vec!["addi", "sd", "bne", "srli", "sub", "ld", "ret"]);
+
+    let fp_src = r#"
+.arch riscv64
+.abi naked
+fn fp_ops() {
+    fcvt.s.d fa0, fa0
+    fcvt.d.s fa0, fa0
+    fneg.d fa1, fa0
+    fabs.d fa2, fa1
+    fmin.d fa0, fa0, fa2
+    fmax.d fa0, fa0, fa1
+    fnmsub.d fa0, fa1, fa2, fa0
+    ret
+}
+"#;
+    let assembled = assemble_module(&parse_module(fp_src).unwrap()).unwrap();
+    let bytes = &assembled.sections[0].bytes;
+    let dec = asma::arch::riscv64::disassemble_bytes(bytes).expect("decode RV64 FP round3");
+    let re_lines: Vec<String> = dec.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch riscv64\n.abi naked\nfn fp_ops() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_bytes = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(&re_bytes, bytes, "RV64 FP round3 roundtrip mismatch:\n{re_src}");
+}

@@ -579,3 +579,133 @@ fn gcd_rv64(a: u64, b: u64) -> u64 {
     let exit_code = run_elf_under("qemu-riscv64", 243, &code);
     assert_eq!(exit_code, 66, "riscv64 stack-args + gcd failed with code {exit_code}");
 }
+
+#[test]
+fn executes_aarch64_round3_fp_clamp_ubfx_and_fp_callee_save_on_qemu() {
+    if Command::new("qemu-aarch64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch aarch64
+.abi aapcs64
+
+.export fn [naked] _start() -> void {
+    // 1. Test ubfx: extract bits [5..14) of (0x123 << 5 | 0x1f) = 0x247f -> 0x123 = 291
+    mov x0, #0x247f
+    bl @extract_bits
+    cmp x0, #291
+    b.ne .fail1
+
+    // 2. Test clamp_f64(-10.0, 2.0, 9.0) == 2.0 and fneg/fabs + FP callee-save d8/d9
+    mov x0, #-10
+    scvtf d0, x0
+    mov x1, #2
+    scvtf d1, x1
+    mov x2, #9
+    scvtf d2, x2
+    bl @clamp_with_saved_fp
+    fcvtzs x0, d0
+    cmp x0, #2
+    b.ne .fail2
+
+    // 3. Test fcvt d -> s -> d + fabs(-7.0) == 7.0
+    mov x0, #-7
+    scvtf d0, x0
+    fcvt s0, d0
+    fcvt d0, s0
+    fabs d0, d0
+    fcvtzs x0, d0
+    cmp x0, #7
+    b.ne .fail3
+
+    mov x0, #88
+    movz x8, #93
+    svc #0
+.fail1:
+    mov x0, #1
+    movz x8, #93
+    svc #0
+.fail2:
+    mov x0, #2
+    movz x8, #93
+    svc #0
+.fail3:
+    mov x0, #3
+    movz x8, #93
+    svc #0
+}
+
+fn extract_bits(v: u64) -> u64 {
+    ubfx x0, x0, #5, #9
+    ret
+}
+
+fn clamp_with_saved_fp(x: f64, lo: f64, hi: f64) -> f64 {
+    stp d8, d9, [sp, #-16]!
+    fmov d8, d1
+    fmov d9, d2
+    fcmp d0, d9
+    fcsel d0, d9, d0, gt
+    fcmp d0, d8
+    fcsel d0, d8, d0, mi
+    ldp d8, d9, [sp], #16
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse aarch64 round3 qemu");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "ABI errors: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble aarch64 round3 qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-aarch64", 183, &code);
+    assert_eq!(exit_code, 88, "aarch64 round3 qemu test failed with code {exit_code}");
+}
+
+#[test]
+fn executes_riscv64_round3_fp_cvt_neg_abs_minmax_on_qemu() {
+    if Command::new("qemu-riscv64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch riscv64
+.abi lp64d
+
+.export fn [naked] _start() -> void {
+    // fcvt.d.l + fneg.d + fabs.d + fcvt.s.d + fcvt.d.s + fmin.d + fmax.d + fnmsub.d
+    li t0, 12
+    fcvt.d.l fa0, t0
+    fneg.d fa1, fa0
+    fabs.d fa2, fa1
+    fcvt.s.d fa2, fa2
+    fcvt.d.s fa2, fa2
+    li t1, 5
+    fcvt.d.l fa3, t1
+    fmin.d fa4, fa2, fa3
+    fmax.d fa5, fa1, fa3
+    // fa4 = min(12, 5) = 5, fa5 = max(-12, 5) = 5
+    // fnmsub.d fa0, fa4, fa5, fa2 => -(5*5) + 12 = -13 -> fabs = 13
+    fnmsub.d fa0, fa4, fa5, fa2
+    fabs.d fa0, fa0
+    fcvt.l.d a0, fa0
+    li t0, 13
+    bne a0, t0, .fail1
+
+    li a0, 99
+    li a7, 93
+    ecall
+.fail1:
+    li a0, 1
+    li a7, 93
+    ecall
+}
+"#;
+    let module = parse_module(src).expect("parse riscv64 round3 qemu");
+    let assembled = assemble_module(&module).expect("assemble riscv64 round3 qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-riscv64", 243, &code);
+    assert_eq!(exit_code, 99, "riscv64 round3 qemu test failed with code {exit_code}");
+}

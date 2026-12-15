@@ -87,20 +87,43 @@ pub fn analyze_function(func: &Function) -> FunctionAnalysis {
 
     // Path-sensitive CFG stack-delta verification for call alignment (M2006) and ret balance (M2007).
     if !cfg.blocks.is_empty() {
-        let mut block_entry_delta: Vec<Option<i64>> = vec![None; cfg.blocks.len()];
+        let mut block_entry_state: Vec<Option<(i64, Option<i64>)>> = vec![None; cfg.blocks.len()];
         let mut queue = std::collections::VecDeque::new();
         let mut observed_ret_delta: Option<i64> = None;
         let mut reported_join_mismatch: HashSet<usize> = HashSet::new();
-        block_entry_delta[0] = Some(0);
+        block_entry_state[0] = Some((0, None));
         queue.push_back(0usize);
 
         while let Some(bid) = queue.pop_front() {
-            let mut delta = block_entry_delta[bid].unwrap_or(0);
+            let (mut delta, mut fp_delta) = block_entry_state[bid].unwrap_or((0, None));
             for &item_idx in &cfg.blocks[bid].item_indices {
                 let FunctionItem::Inst(inst) = &func.items[item_idx] else {
                     continue;
                 };
                 let fx = inst_effects(inst);
+                if func.arch == Arch::X86_64 {
+                    match (inst.mnemonic.as_str(), inst.operands.as_slice()) {
+                        ("mov", [Operand::Reg(d), Operand::Reg(s)])
+                            if d.class == RegClass::Gpr && d.id == 5 && s.is_sp =>
+                        {
+                            fp_delta = Some(delta);
+                        }
+                        ("mov", [Operand::Reg(d), Operand::Reg(s)])
+                            if d.is_sp && s.class == RegClass::Gpr && s.id == 5 =>
+                        {
+                            if let Some(fd) = fp_delta {
+                                delta = fd;
+                            }
+                        }
+                        ("leave", []) => {
+                            if let Some(fd) = fp_delta {
+                                delta = fd + 8;
+                                fp_delta = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(d) = fx.stack_delta {
                     delta += d;
                 }
@@ -143,12 +166,12 @@ pub fn analyze_function(func: &Function) -> FunctionAnalysis {
                 }
             }
             for &succ in &cfg.blocks[bid].successors {
-                match block_entry_delta[succ] {
+                match block_entry_state[succ] {
                     None => {
-                        block_entry_delta[succ] = Some(delta);
+                        block_entry_state[succ] = Some((delta, fp_delta));
                         queue.push_back(succ);
                     }
-                    Some(prev) if prev != delta && check_abi && reported_join_mismatch.insert(succ) => {
+                    Some((prev, _)) if prev != delta && check_abi && reported_join_mismatch.insert(succ) => {
                         let span = cfg.blocks[succ].item_indices.first().and_then(|&i| match &func.items[i] {
                             FunctionItem::Inst(inst) => inst.span,
                             _ => None,
@@ -314,7 +337,13 @@ fn record_save_restore(
                 if let Some(Operand::Reg(r)) = inst.operands.first() {
                     restored.insert((r.class, r.id));
                 }
-            } else if m == "mov" {
+            } else if m == "leave" {
+                restored.insert((RegClass::Gpr, 5));
+            } else if matches!(
+                m,
+                "mov" | "movaps" | "movups" | "movapd" | "movupd" | "movdqa" | "movdqu"
+                    | "vmovaps" | "vmovups" | "vmovapd" | "vmovupd" | "vmovdqa" | "vmovdqu"
+            ) {
                 if let [Operand::Mem(mem), Operand::Reg(r)] = inst.operands.as_slice() {
                     if mem.base.as_ref().is_some_and(|b| b.is_sp || b.id == 5) {
                         saved.insert((r.class, r.id));
