@@ -567,6 +567,9 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
                             "m2" => vtype |= 1,
                             "m4" => vtype |= 2,
                             "m8" => vtype |= 3,
+                            "mf8" => vtype |= 5,
+                            "mf4" => vtype |= 6,
+                            "mf2" => vtype |= 7,
                             "ta" => vtype |= 1 << 6,
                             "ma" => vtype |= 1 << 7,
                             "tu" | "mu" => {}
@@ -580,13 +583,103 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
         }
         return Err(err("M1011", "vsetvli expects (rd, rs1, e64, m1, ...)", span));
     }
-    if matches!(m, "vle64.v" | "vse64.v") {
+    if let Some((opc, f3)) = match m {
+        "vle8.v" => Some((0x07u32, 0u32)),
+        "vle16.v" => Some((0x07, 5)),
+        "vle32.v" => Some((0x07, 6)),
+        "vle64.v" => Some((0x07, 7)),
+        "vse8.v" => Some((0x27, 0)),
+        "vse16.v" => Some((0x27, 5)),
+        "vse32.v" => Some((0x27, 6)),
+        "vse64.v" => Some((0x27, 7)),
+        _ => None,
+    } {
         if let [Operand::Reg(vd), Operand::Mem(mem)] = ops {
             let base = mem.base.as_ref().ok_or_else(|| err("M1011", format!("{m} needs (rs1)"), span))?;
-            let opc = if m == "vle64.v" { 0x07u32 } else { 0x27u32 };
-            return Ok(Some(0x0200_7000 | (rn(base) << 15) | (rn(vd) << 7) | opc));
+            return Ok(Some(0x0200_0000 | (rn(base) << 15) | (f3 << 12) | (rn(vd) << 7) | opc));
         }
         return Err(err("M1011", format!("{m} expects (vreg, (base))"), span));
+    }
+    if m == "vmv.v.x" {
+        if let [Operand::Reg(vd), Operand::Reg(rs1)] = ops {
+            return Ok(Some((0x17 << 26) | (1 << 25) | (rn(rs1) << 15) | (4 << 12) | (rn(vd) << 7) | 0x57));
+        }
+        return Err(err("M1011", "vmv.v.x expects (vd, rs1)", span));
+    }
+    if m == "vmv.v.i" {
+        if let [Operand::Reg(vd), Operand::Imm(imm)] = ops {
+            return Ok(Some((0x17 << 26) | (1 << 25) | (((*imm as u32) & 0x1f) << 15) | (3 << 12) | (rn(vd) << 7) | 0x57));
+        }
+        return Err(err("M1011", "vmv.v.i expects (vd, imm5)", span));
+    }
+    if let Some((f6, vs1)) = match m {
+        "vzext.vf2" => Some((0x12u32, 6u32)),
+        "vcpop.m" => Some((0x10, 16)),
+        "vfirst.m" => Some((0x10, 17)),
+        _ => None,
+    } {
+        if let [Operand::Reg(rd), Operand::Reg(vs2)] = ops {
+            return Ok(Some((f6 << 26) | (1 << 25) | (rn(vs2) << 20) | (vs1 << 15) | (2 << 12) | (rn(rd) << 7) | 0x57));
+        }
+        return Err(err("M1011", format!("{m} expects (dst, vs2)"), span));
+    }
+    if let Some((f6, f3)) = match m {
+        "vadd.vv" => Some((0x00u32, 0u32)),
+        "vsub.vv" => Some((0x02, 0)),
+        "vminu.vv" => Some((0x04, 0)),
+        "vmaxu.vv" => Some((0x06, 0)),
+        "vand.vv" => Some((0x09, 0)),
+        "vor.vv" => Some((0x0a, 0)),
+        "vxor.vv" => Some((0x0b, 0)),
+        "vrgather.vv" => Some((0x0c, 0)),
+        "vmseq.vv" => Some((0x18, 0)),
+        "vmsne.vv" => Some((0x19, 0)),
+        "vsaddu.vv" => Some((0x20, 0)),
+        "vmandn.mm" => Some((0x18, 2)),
+        "vmand.mm" => Some((0x19, 2)),
+        "vmor.mm" => Some((0x1a, 2)),
+        "vmxor.mm" => Some((0x1b, 2)),
+        "vmnand.mm" => Some((0x1d, 2)),
+        "vmul.vv" => Some((0x25, 2)),
+        "vwmulu.vv" => Some((0x38, 2)),
+        "vadd.vx" => Some((0x00, 4)),
+        "vsub.vx" => Some((0x02, 4)),
+        "vrsub.vx" => Some((0x03, 4)),
+        "vand.vx" => Some((0x09, 4)),
+        "vor.vx" => Some((0x0a, 4)),
+        "vxor.vx" => Some((0x0b, 4)),
+        "vmseq.vx" => Some((0x18, 4)),
+        "vmsne.vx" => Some((0x19, 4)),
+        "vmsltu.vx" => Some((0x1a, 4)),
+        "vmslt.vx" => Some((0x1b, 4)),
+        "vmsleu.vx" => Some((0x1c, 4)),
+        "vmsle.vx" => Some((0x1d, 4)),
+        "vmsgtu.vx" => Some((0x1e, 4)),
+        "vmsgt.vx" => Some((0x1f, 4)),
+        _ => None,
+    } {
+        if let [Operand::Reg(vd), Operand::Reg(vs2), Operand::Reg(src1)] = ops {
+            return Ok(Some(
+                (f6 << 26) | (1 << 25) | (rn(vs2) << 20) | (rn(src1) << 15) | (f3 << 12) | (rn(vd) << 7) | 0x57,
+            ));
+        }
+        return Err(err("M1011", format!("{m} expects 3 register operands"), span));
+    }
+    if let Some(f6) = match m {
+        "vadd.vi" => Some(0x00u32),
+        "vmseq.vi" => Some(0x18),
+        "vmsgt.vi" => Some(0x1f),
+        "vsll.vi" => Some(0x25),
+        "vsrl.vi" => Some(0x28),
+        "vnclipu.wi" => Some(0x2e),
+        _ => None,
+    } {
+        if let [Operand::Reg(vd), Operand::Reg(vs2), Operand::Imm(imm)] = ops {
+            return Ok(Some(
+                (f6 << 26) | (1 << 25) | (rn(vs2) << 20) | (((*imm as u32) & 0x1f) << 15) | (3 << 12) | (rn(vd) << 7) | 0x57,
+            ));
+        }
+        return Err(err("M1011", format!("{m} expects (vd, vs2, imm5)"), span));
     }
     if let Some((f6, swap_src)) = match m {
         "vfadd.vv" => Some((0x00u32, false)),

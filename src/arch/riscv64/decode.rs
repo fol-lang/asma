@@ -131,10 +131,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             ))
         }
         0x03 | 0x07 => {
-            if opc == 0x07 && f3 == 7 {
+            if opc == 0x07 && matches!(f3, 0 | 5 | 6 | 7) {
+                let mnem = match f3 {
+                    0 => "vle8.v",
+                    5 => "vle16.v",
+                    6 => "vle32.v",
+                    _ => "vle64.v",
+                };
                 return Ok(Instruction::new(
                     Arch::Riscv64,
-                    "vle64.v",
+                    mnem,
                     vec![
                         Operand::Reg(crate::arch::riscv64::regs::vreg(rd)),
                         Operand::Mem(MemAddr {
@@ -175,10 +181,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             ))
         }
         0x23 | 0x27 => {
-            if opc == 0x27 && f3 == 7 {
+            if opc == 0x27 && matches!(f3, 0 | 5 | 6 | 7) {
+                let mnem = match f3 {
+                    0 => "vse8.v",
+                    5 => "vse16.v",
+                    6 => "vse32.v",
+                    _ => "vse64.v",
+                };
                 return Ok(Instruction::new(
                     Arch::Riscv64,
-                    "vse64.v",
+                    mnem,
                     vec![
                         Operand::Reg(crate::arch::riscv64::regs::vreg(rd)),
                         Operand::Mem(MemAddr {
@@ -529,6 +541,9 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                     1 => "m2",
                     2 => "m4",
                     3 => "m8",
+                    5 => "mf8",
+                    6 => "mf4",
+                    7 => "mf2",
                     _ => "m1",
                 };
                 let mut ops = vec![
@@ -568,6 +583,86 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                     0x2c => Ok(Instruction::new(Arch::Riscv64, "vfmacc.vv", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs1)), Operand::Reg(vr(rs2))])),
                     _ => Err(AsmaError::single(AsmaDiag::error("M1021", format!("unknown RVV instruction 0x{w:08x} at 0x{pc:x}"), None))),
                 };
+            }
+            if f3 == 4 && f6 == 0x17 && rs2 == 0 {
+                return Ok(Instruction::new(Arch::Riscv64, "vmv.v.x", vec![Operand::Reg(vr(rd)), Operand::Reg(gpr(rs1))]));
+            }
+            if f3 == 3 && f6 == 0x17 && rs2 == 0 {
+                return Ok(Instruction::new(Arch::Riscv64, "vmv.v.i", vec![Operand::Reg(vr(rd)), Operand::Imm(sext(rs1 as u32, 5))]));
+            }
+            if f3 == 2 && f6 == 0x12 && rs1 == 6 {
+                return Ok(Instruction::new(Arch::Riscv64, "vzext.vf2", vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2))]));
+            }
+            if f3 == 2 && f6 == 0x10 && matches!(rs1, 16 | 17) {
+                let mnem = if rs1 == 16 { "vcpop.m" } else { "vfirst.m" };
+                return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(gpr(rd)), Operand::Reg(vr(rs2))]));
+            }
+            if f3 == 0 {
+                if let Some(mnem) = match f6 {
+                    0x00 => Some("vadd.vv"),
+                    0x02 => Some("vsub.vv"),
+                    0x04 => Some("vminu.vv"),
+                    0x06 => Some("vmaxu.vv"),
+                    0x09 => Some("vand.vv"),
+                    0x0a => Some("vor.vv"),
+                    0x0b => Some("vxor.vv"),
+                    0x0c => Some("vrgather.vv"),
+                    0x18 => Some("vmseq.vv"),
+                    0x19 => Some("vmsne.vv"),
+                    0x20 => Some("vsaddu.vv"),
+                    _ => None,
+                } {
+                    return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(vr(rs1))]));
+                }
+            }
+            if f3 == 2 {
+                if let Some(mnem) = match f6 {
+                    0x18 => Some("vmandn.mm"),
+                    0x19 => Some("vmand.mm"),
+                    0x1a => Some("vmor.mm"),
+                    0x1b => Some("vmxor.mm"),
+                    0x1d => Some("vmnand.mm"),
+                    0x25 => Some("vmul.vv"),
+                    0x38 => Some("vwmulu.vv"),
+                    _ => None,
+                } {
+                    return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(vr(rs1))]));
+                }
+            }
+            if f3 == 4 {
+                if let Some(mnem) = match f6 {
+                    0x00 => Some("vadd.vx"),
+                    0x02 => Some("vsub.vx"),
+                    0x03 => Some("vrsub.vx"),
+                    0x09 => Some("vand.vx"),
+                    0x0a => Some("vor.vx"),
+                    0x0b => Some("vxor.vx"),
+                    0x18 => Some("vmseq.vx"),
+                    0x19 => Some("vmsne.vx"),
+                    0x1a => Some("vmsltu.vx"),
+                    0x1b => Some("vmslt.vx"),
+                    0x1c => Some("vmsleu.vx"),
+                    0x1d => Some("vmsle.vx"),
+                    0x1e => Some("vmsgtu.vx"),
+                    0x1f => Some("vmsgt.vx"),
+                    _ => None,
+                } {
+                    return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Reg(gpr(rs1))]));
+                }
+            }
+            if f3 == 3 {
+                if let Some((mnem, signed)) = match f6 {
+                    0x00 => Some(("vadd.vi", true)),
+                    0x18 => Some(("vmseq.vi", true)),
+                    0x1f => Some(("vmsgt.vi", true)),
+                    0x25 => Some(("vsll.vi", false)),
+                    0x28 => Some(("vsrl.vi", false)),
+                    0x2e => Some(("vnclipu.wi", false)),
+                    _ => None,
+                } {
+                    let imm = if signed { sext(rs1 as u32, 5) } else { rs1 as i64 };
+                    return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs2)), Operand::Imm(imm)]));
+                }
             }
             Err(AsmaError::single(AsmaDiag::error("M1021", format!("unknown RVV instruction 0x{w:08x} at 0x{pc:x}"), None)))
         }

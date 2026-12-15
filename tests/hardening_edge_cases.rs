@@ -921,3 +921,208 @@ vpshufd ymm0, ymm1, 0xee\n";
     let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
     assert_eq!(re_got, got, "x86_64 byte/word SIMD roundtrip mismatch:\n{re_src}");
 }
+
+#[test]
+fn aarch64_neon_byte_word_simd_matches_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("a64_neon_bytes.o");
+    let gas_src = concat!(
+        ".text\n",
+        "  movi v0.16b, #0x1f\n",
+        "  movi v1.8b, #0x7f\n",
+        "  dup v2.16b, w0\n",
+        "  dup v3.8h, w1\n",
+        "  dup v4.2d, x2\n",
+        "  cmeq v5.16b, v0.16b, v1.16b\n",
+        "  cmgt v6.16b, v0.16b, v2.16b\n",
+        "  cmhi v7.16b, v0.16b, v2.16b\n",
+        "  cmhs v8.8h, v3.8h, v4.8h\n",
+        "  and v0.16b, v5.16b, v6.16b\n",
+        "  bic v1.16b, v6.16b, v5.16b\n",
+        "  orr v2.16b, v0.16b, v1.16b\n",
+        "  umin v3.16b, v0.16b, v1.16b\n",
+        "  umax v4.16b, v0.16b, v1.16b\n",
+        "  uqadd v5.16b, v0.16b, v1.16b\n",
+        "  mul v6.8h, v3.8h, v4.8h\n",
+        "  zip1 v7.16b, v0.16b, v1.16b\n",
+        "  zip2 v8.16b, v0.16b, v1.16b\n",
+        "  uzp1 v9.16b, v0.16b, v1.16b\n",
+        "  uzp2 v10.16b, v0.16b, v1.16b\n",
+        "  tbl v11.16b, {v0.16b}, v1.16b\n",
+        "  umull v12.8h, v0.8b, v1.8b\n",
+        "  umull2 v13.8h, v0.16b, v1.16b\n",
+        "  uxtl v14.8h, v0.8b\n",
+        "  uxtl2 v15.8h, v0.16b\n",
+        "  uqxtn v0.8b, v14.8h\n",
+        "  uqxtn2 v0.16b, v15.8h\n",
+        "  ushr v1.8h, v14.8h, #8\n",
+        "  shl v2.8h, v15.8h, #3\n",
+        "  shrn v3.8b, v14.8h, #4\n",
+        "  shrn2 v3.16b, v15.8h, #8\n",
+        "  umaxv b4, v0.16b\n",
+    );
+    let out = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", obj_c.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(gas_src.as_bytes()).unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = r#"
+.arch aarch64
+.abi naked
+fn t() {
+    movi v0.16b, #0x1f
+    movi v1.8b, #0x7f
+    dup v2.16b, w0
+    dup v3.8h, w1
+    dup v4.2d, x2
+    cmeq v5.16b, v0.16b, v1.16b
+    cmgt v6.16b, v0.16b, v2.16b
+    cmhi v7.16b, v0.16b, v2.16b
+    cmhs v8.8h, v3.8h, v4.8h
+    and v0.16b, v5.16b, v6.16b
+    bic v1.16b, v6.16b, v5.16b
+    orr v2.16b, v0.16b, v1.16b
+    umin v3.16b, v0.16b, v1.16b
+    umax v4.16b, v0.16b, v1.16b
+    uqadd v5.16b, v0.16b, v1.16b
+    mul v6.8h, v3.8h, v4.8h
+    zip1 v7.16b, v0.16b, v1.16b
+    zip2 v8.16b, v0.16b, v1.16b
+    uzp1 v9.16b, v0.16b, v1.16b
+    uzp2 v10.16b, v0.16b, v1.16b
+    tbl v11.16b, v0.16b, v1.16b
+    umull v12.8h, v0.8b, v1.8b
+    umull2 v13.8h, v0.16b, v1.16b
+    uxtl v14.8h, v0.8b
+    uxtl2 v15.8h, v0.16b
+    uqxtn v0.8b, v14.8h
+    uqxtn2 v0.16b, v15.8h
+    ushr v1.8h, v14.8h, #8
+    shl v2.8h, v15.8h, #3
+    shrn v3.8b, v14.8h, #4
+    shrn2 v3.16b, v15.8h, #8
+    umaxv b4, v0.16b
+}
+"#;
+    let got = assemble_module(&parse_module(src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "aarch64 NEON byte/word SIMD mismatch vs clang");
+    let decoded = aarch64::disassemble_bytes(&got).expect("decode aarch64 NEON byte/word SIMD");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch aarch64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "aarch64 NEON byte/word SIMD roundtrip mismatch:\n{re_src}");
+}
+
+#[test]
+fn riscv64_rvv_byte_word_simd_matches_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("rv64_rvv_bytes.o");
+    let gas_src = concat!(
+        ".text\n",
+        "  vsetvli t0, a1, e8, m1, ta, ma\n",
+        "  vsetvli t1, a1, e8, mf2, ta, ma\n",
+        "  vle8.v v1, (a0)\n",
+        "  vse8.v v1, (a0)\n",
+        "  vle16.v v2, (a0)\n",
+        "  vse16.v v2, (a0)\n",
+        "  vle32.v v3, (a0)\n",
+        "  vse32.v v3, (a0)\n",
+        "  vmv.v.x v4, t2\n",
+        "  vmv.v.i v5, 7\n",
+        "  vadd.vv v6, v1, v4\n",
+        "  vsub.vv v6, v1, v4\n",
+        "  vrsub.vx v6, v1, t2\n",
+        "  vand.vv v6, v1, v4\n",
+        "  vor.vv v6, v1, v4\n",
+        "  vxor.vv v6, v1, v4\n",
+        "  vminu.vv v6, v1, v4\n",
+        "  vmaxu.vv v6, v1, v4\n",
+        "  vsaddu.vv v6, v1, v4\n",
+        "  vrgather.vv v7, v1, v5\n",
+        "  vmseq.vv v0, v1, v4\n",
+        "  vmseq.vx v0, v1, t2\n",
+        "  vmsgt.vx v2, v1, t2\n",
+        "  vmsltu.vx v3, v1, t2\n",
+        "  vmsgtu.vx v4, v1, t2\n",
+        "  vmand.mm v0, v2, v3\n",
+        "  vmandn.mm v0, v2, v3\n",
+        "  vmor.mm v0, v2, v3\n",
+        "  vmnand.mm v0, v2, v3\n",
+        "  vcpop.m t3, v0\n",
+        "  vfirst.m t4, v0\n",
+        "  vzext.vf2 v8, v1\n",
+        "  vmul.vv v8, v8, v10\n",
+        "  vwmulu.vv v12, v1, v4\n",
+        "  vadd.vx v12, v12, t2\n",
+        "  vsrl.vi v12, v12, 8\n",
+        "  vsll.vi v12, v12, 3\n",
+        "  vnclipu.wi v14, v12, 8\n",
+    );
+    let out = Command::new("clang")
+        .args([
+            "-target",
+            "riscv64-unknown-linux-gnu",
+            "-march=rv64gcv",
+            "-c",
+            "-x",
+            "assembler",
+            "-",
+            "-o",
+            obj_c.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(gas_src.as_bytes()).unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = format!(".arch riscv64\n.abi naked\nfn t() {{\n{}}}\n", &gas_src[6..]);
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "riscv64 RVV byte/word SIMD mismatch vs clang");
+    let decoded = asma::arch::riscv64::disassemble_bytes(&got).expect("decode riscv64 RVV byte/word SIMD");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch riscv64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "riscv64 RVV byte/word SIMD roundtrip mismatch:\n{re_src}");
+}

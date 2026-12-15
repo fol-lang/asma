@@ -683,15 +683,184 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Reg(rn)],
         ));
     }
-    if (w & 0xbfe0_fc00) == 0x2e20_1c00 {
+    if (w & 0xbfff_fc00) == 0x2e30_a800 {
+        let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+        let rd = crate::arch::aarch64::regs::breg((w & 31) as u8);
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "umaxv",
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    // NEON 128/64-bit vector bitwise ops (and, bic, orr, eor)
+    if let Some(mnem) = match w & 0xbfe0_fc00 {
+        0x0e20_1c00 => Some("and"),
+        0x0e60_1c00 => Some("bic"),
+        0x0ea0_1c00 => Some("orr"),
+        0x2e20_1c00 => Some("eor"),
+        _ => None,
+    } {
         let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
         let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
         let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
         let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
         return Ok(Instruction::new(
             Arch::Aarch64,
-            "eor",
+            mnem,
             vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+    // NEON dup vd.arr, rn
+    if (w & 0xbfe0_fc00) == 0x0e00_0c00 {
+        let q = (w >> 30) & 1;
+        let imm5 = (w >> 16) & 0x1f;
+        let (arr, is64) = match (q, imm5) {
+            (0, 1) => ("8b", false),
+            (1, 1) => ("16b", false),
+            (0, 2) => ("4h", false),
+            (1, 2) => ("8h", false),
+            (0, 4) => ("2s", false),
+            (1, 4) => ("4s", false),
+            (1, 8) => ("2d", true),
+            _ => ("16b", false),
+        };
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        let rn = gpr((w >> 5) & 31, is64);
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "dup",
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    // NEON tbl (1-reg table)
+    if (w & 0xbfe0_fc00) == 0x0e00_0000 {
+        let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("16b"));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "tbl",
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+    // NEON byte/word comparisons, min/max, mul, uqadd, zip1/2, uzp1/2
+    if let Some(mnem) = match w & 0xbf20_fc00 {
+        0x2e20_8c00 => Some("cmeq"),
+        0x0e20_3400 => Some("cmgt"),
+        0x2e20_3400 => Some("cmhi"),
+        0x2e20_3c00 => Some("cmhs"),
+        0x2e20_6c00 => Some("umin"),
+        0x2e20_6400 => Some("umax"),
+        0x0e20_9c00 => Some("mul"),
+        0x2e20_0c00 => Some("uqadd"),
+        0x0e00_3800 => Some("zip1"),
+        0x0e00_7800 => Some("zip2"),
+        0x0e00_1800 => Some("uzp1"),
+        0x0e00_5800 => Some("uzp2"),
+        _ => None,
+    } {
+        let q = (w >> 30) & 1;
+        let sz = (w >> 22) & 3;
+        let arr = match (q, sz) {
+            (0, 0) => "8b",
+            (1, 0) => "16b",
+            (0, 1) => "4h",
+            (1, 1) => "8h",
+            (0, 2) => "2s",
+            (1, 2) => "4s",
+            _ => "2d",
+        };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+    // NEON umull / umull2 (8b/16b -> 8h)
+    if (w & 0xbfe0_fc00) == 0x2e20_c000 {
+        let is2 = (w >> 30) & 1 != 0;
+        let src_arr = if is2 { "16b" } else { "8b" };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(src_arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some("8h"));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is2 { "umull2" } else { "umull" },
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+    // NEON uxtl / uxtl2 & uqxtn / uqxtn2
+    if (w & 0xbfff_fc00) == 0x2f08_a400 {
+        let is2 = (w >> 30) & 1 != 0;
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some("8h"));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is2 { "uxtl2" } else { "uxtl" },
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    if (w & 0xbfff_fc00) == 0x2e21_4800 {
+        let is2 = (w >> 30) & 1 != 0;
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("8h"));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is2 { "uqxtn2" } else { "uqxtn" },
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    // NEON ushr / shl / shrn / shrn2
+    if (w & 0xbf80_fc00) == 0x2f00_0400 || (w & 0xbf80_fc00) == 0x0f00_5400 {
+        let is_ushr = (w & 0xbf80_fc00) == 0x2f00_0400;
+        let q = (w >> 30) & 1;
+        let imm = ((w >> 16) & 0x7f) as i64;
+        let (esize, arr) = if imm >= 64 {
+            (64i64, "2d")
+        } else if imm >= 32 {
+            (32, if q != 0 { "4s" } else { "2s" })
+        } else if imm >= 16 {
+            (16, if q != 0 { "8h" } else { "4h" })
+        } else {
+            (8, if q != 0 { "16b" } else { "8b" })
+        };
+        let shift = if is_ushr { 2 * esize - imm } else { imm - esize };
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is_ushr { "ushr" } else { "shl" },
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(shift)],
+        ));
+    }
+    if (w & 0xbff8_fc00) == 0x0f08_8400 {
+        let is2 = (w >> 30) & 1 != 0;
+        let imm = ((w >> 16) & 0x7f) as i64;
+        let shift = 16 - imm;
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("8h"));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is2 { "shrn2" } else { "shrn" },
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(shift)],
+        ));
+    }
+    // NEON movi vd.{8b,16b}, #imm8
+    if (w & 0xbff8_fc00) == 0x0f00_e400 {
+        let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
+        let abc = (w >> 16) & 7;
+        let defgh = (w >> 5) & 0x1f;
+        let imm8 = ((abc << 5) | defgh) as i64;
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "movi",
+            vec![Operand::Reg(rd), Operand::Imm(imm8)],
         ));
     }
     if let Some(mnem) = match w & 0xffa0_fc00 {

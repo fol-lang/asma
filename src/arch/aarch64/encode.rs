@@ -453,13 +453,31 @@ pub fn encode_inst(
         }
     }
 
-    // NEON 128-bit vector eor (eor vd.16b, vn.16b, vm.16b)
-    if m == "eor" {
+    // NEON 128/64-bit vector bitwise ops (and, bic, orr, eor)
+    if matches!(m, "and" | "bic" | "orr" | "eor") {
         if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
             if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
                 let q = u32::from(rd.arrangement.as_deref() != Some("8b"));
+                let base = match m {
+                    "and" => 0x0e20_1c00u32,
+                    "bic" => 0x0e60_1c00,
+                    "orr" => 0x0ea0_1c00,
+                    _ => 0x2e20_1c00,
+                };
                 return Ok(word(
-                    (q << 30) | 0x2e20_1c00 | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    (q << 30) | base | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                ));
+            }
+        }
+    }
+
+    // NEON vector integer mul
+    if m == "mul" {
+        if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
+            if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                let (q, sz) = neon_q_sz(rd.arrangement.as_deref(), span)?;
+                return Ok(word(
+                    (q << 30) | 0x0e20_9c00 | (sz << 22) | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
                 ));
             }
         }
@@ -916,15 +934,147 @@ fn encode_fp_ldst(
 fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
     match m {
         "movi" => {
-            if let [Operand::Reg(rd), Operand::Imm(0)] = ops {
-                if rd.class == RegClass::Fp && rd.width == 64 {
+            if let [Operand::Reg(rd), Operand::Imm(imm)] = ops {
+                if *imm == 0 && rd.class == RegClass::Fp && rd.width == 64 {
                     return Ok(Some(0x2f00_e400 | rnum(rd)));
                 }
-                if rd.class == RegClass::Vec && rd.arrangement.as_deref() == Some("2d") {
+                if *imm == 0 && rd.class == RegClass::Vec && rd.arrangement.as_deref() == Some("2d") {
                     return Ok(Some(0x6f00_e400 | rnum(rd)));
                 }
+                if rd.class == RegClass::Vec && matches!(rd.arrangement.as_deref(), Some("8b" | "16b")) {
+                    let q = u32::from(rd.arrangement.as_deref() == Some("16b"));
+                    let u = (*imm as u32) & 0xff;
+                    let abc = (u >> 5) & 7;
+                    let defgh = u & 0x1f;
+                    return Ok(Some(
+                        (q << 30) | 0x0f00_e400 | (abc << 16) | (defgh << 5) | rnum(rd),
+                    ));
+                }
             }
-            return Err(err("M1011", "movi expects (d_reg, #0) or (v_reg.2d, #0)", span));
+            return Err(err("M1011", "movi expects (d_reg, #0), (v_reg.2d, #0), or (v_reg.{8b,16b}, #imm8)", span));
+        }
+        "dup" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Gpr {
+                    let (q, sz) = neon_q_sz(rd.arrangement.as_deref(), span)?;
+                    let imm5 = 1u32 << sz;
+                    return Ok(Some(
+                        (q << 30) | 0x0e00_0c00 | (imm5 << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", "dup expects (v_reg.arr, gpr)", span));
+        }
+        "cmeq" | "cmgt" | "cmhi" | "cmhs" | "umin" | "umax" | "uqadd" | "zip1" | "zip2" | "uzp1" | "uzp2" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                    let (q, sz) = neon_q_sz(rd.arrangement.as_deref(), span)?;
+                    let base = match m {
+                        "cmeq" => 0x2e20_8c00u32,
+                        "cmgt" => 0x0e20_3400,
+                        "cmhi" => 0x2e20_3400,
+                        "cmhs" => 0x2e20_3c00,
+                        "umin" => 0x2e20_6c00,
+                        "umax" => 0x2e20_6400,
+                        "uqadd" => 0x2e20_0c00,
+                        "zip1" => 0x0e00_3800,
+                        "zip2" => 0x0e00_7800,
+                        "uzp1" => 0x0e00_1800,
+                        _ => 0x0e00_5800,
+                    };
+                    return Ok(Some(
+                        (q << 30) | base | (sz << 22) | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects 3 NEON vector registers"), span));
+        }
+        "tbl" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                    let q = u32::from(rd.arrangement.as_deref() == Some("16b"));
+                    return Ok(Some(
+                        (q << 30) | 0x0e00_0000 | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", "tbl expects (vd.{8b,16b}, vn.16b, vm.{8b,16b})", span));
+        }
+        "umull" | "umull2" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                    let q = u32::from(m == "umull2");
+                    return Ok(Some(
+                        (q << 30) | 0x2e20_c000 | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd.8h, vn, vm)"), span));
+        }
+        "uxtl" | "uxtl2" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec {
+                    let q = u32::from(m == "uxtl2");
+                    return Ok(Some((q << 30) | 0x2f08_a400 | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd.8h, vn)"), span));
+        }
+        "uqxtn" | "uqxtn2" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec {
+                    let q = u32::from(m == "uqxtn2");
+                    return Ok(Some((q << 30) | 0x2e21_4800 | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd, vn.8h)"), span));
+        }
+        "ushr" | "shl" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(shift)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec {
+                    let (q, sz) = neon_q_sz(rd.arrangement.as_deref(), span)?;
+                    let esize = 8i64 << sz;
+                    let (base, imm) = if m == "ushr" {
+                        if *shift < 1 || *shift > esize {
+                            return Err(err("M1012", "ushr shift out of range", span));
+                        }
+                        (0x2f00_0400u32, (2 * esize - *shift) as u32)
+                    } else {
+                        if *shift < 0 || *shift >= esize {
+                            return Err(err("M1012", "shl shift out of range", span));
+                        }
+                        (0x0f00_5400u32, (esize + *shift) as u32)
+                    };
+                    return Ok(Some(
+                        (q << 30) | base | ((imm & 0x7f) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd.arr, vn.arr, #shift)"), span));
+        }
+        "shrn" | "shrn2" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(shift)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec {
+                    if !(*shift >= 1 && *shift <= 8) {
+                        return Err(err("M1012", "shrn shift must be in 1..=8", span));
+                    }
+                    let q = u32::from(m == "shrn2");
+                    let imm = (16 - *shift) as u32;
+                    return Ok(Some(
+                        (q << 30) | 0x0f00_8400 | ((imm & 0x7f) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd, vn.8h, #shift)"), span));
+        }
+        "umaxv" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Vec {
+                    let q = u32::from(rn.arrangement.as_deref() == Some("16b"));
+                    return Ok(Some((q << 30) | 0x2e30_a800 | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", "umaxv expects (b_reg, v_reg.{8b,16b})", span));
         }
         "addp" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
@@ -1129,6 +1279,19 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
         _ => {}
     }
     Ok(None)
+}
+
+fn neon_q_sz(arr: Option<&str>, span: Option<Span>) -> Result<(u32, u32), AsmaError> {
+    match arr {
+        Some("8b") => Ok((0, 0)),
+        Some("16b") => Ok((1, 0)),
+        Some("4h") => Ok((0, 1)),
+        Some("8h") => Ok((1, 1)),
+        Some("2s") => Ok((0, 2)),
+        Some("4s") => Ok((1, 2)),
+        Some("2d") => Ok((1, 3)),
+        _ => Err(err("M1014", "unsupported NEON vector arrangement", span)),
+    }
 }
 
 fn barrier_crm(name: &str) -> Option<u32> {

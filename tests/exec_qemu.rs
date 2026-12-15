@@ -44,6 +44,10 @@ fn wrap_static_linux_elf64(e_machine: u16, code: &[u8]) -> Vec<u8> {
 }
 
 fn run_elf_under(runner: &str, e_machine: u16, code: &[u8]) -> i32 {
+    run_elf_under_args(runner, &[], e_machine, code)
+}
+
+fn run_elf_under_args(runner: &str, extra_args: &[&str], e_machine: u16, code: &[u8]) -> i32 {
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("prog");
     let elf = wrap_static_linux_elf64(e_machine, code);
@@ -52,7 +56,11 @@ fn run_elf_under(runner: &str, e_machine: u16, code: &[u8]) -> i32 {
     perms.set_mode(0o755);
     std::fs::set_permissions(&bin, perms).unwrap();
 
-    let out = Command::new(runner).arg(&bin).output().expect("run qemu");
+    let out = Command::new(runner)
+        .args(extra_args)
+        .arg(&bin)
+        .output()
+        .expect("run qemu");
     out.status.code().expect("exit code")
 }
 
@@ -708,4 +716,351 @@ fn executes_riscv64_round3_fp_cvt_neg_abs_minmax_on_qemu() {
     let code = link_intra_text(&assembled);
     let exit_code = run_elf_under("qemu-riscv64", 243, &code);
     assert_eq!(exit_code, 99, "riscv64 round3 qemu test failed with code {exit_code}");
+}
+
+#[test]
+fn executes_aarch64_neon_vt_scanner_tbl_and_rgba_blend_on_qemu() {
+    if Command::new("qemu-aarch64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch aarch64
+.abi aapcs64
+
+.export fn [naked] _start() -> void {
+    // Allocate 64 bytes on stack:
+    // [sp+0..16]  = 16-byte VT string: 11 printable ASCII ('A'..'K') + ESC(0x1B) + 'M','N','O','P'
+    // [sp+16..32] = 4 src RGBA pixels (all [20, 40, 60, 128])
+    // [sp+32..48] = 4 dst RGBA pixels (all [80, 120, 160, 255])
+    sub sp, sp, #64
+
+    // Write VT buffer: bytes 0..10 = 'A'(0x41), byte 11 = ESC(0x1b), bytes 12..15 = 'A'
+    mov x0, #0x41
+    dup v0.16b, w0
+    str q0, [sp]
+    mov w1, #0x1b
+    strb w1, [sp, #11]
+
+    // 1. Run NEON VT printable-ASCII scanner -> must stop at index 11
+    mov x0, sp
+    mov x1, #16
+    bl @vt_scan_ascii_neon
+    cmp x0, #11
+    b.ne .fail1
+
+    // 2. Run NEON tbl nibble lookup on index 10 -> 'a' (97)
+    // Build LUT "0123456789abcdef" in [sp+48..64]:
+    // low 8 bytes = 0x3736353433323130, high 8 bytes = 0x6665646362613938
+    movz x2, #0x3130
+    movk x2, #0x3332, lsl #16
+    movk x2, #0x3534, lsl #32
+    movk x2, #0x3736, lsl #48
+    str x2, [sp, #48]
+    movz x2, #0x3938
+    movk x2, #0x6261, lsl #16
+    movk x2, #0x6463, lsl #32
+    movk x2, #0x6665, lsl #48
+    str x2, [sp, #56]
+    ldr q0, [sp, #48]
+    mov w2, #10
+    dup v1.16b, w2
+    tbl v2.16b, v0.16b, v1.16b
+    fmov x3, d2
+    and x3, x3, #0xff
+    cmp x3, #97
+    b.ne .fail2
+
+    // 3. Run NEON RGBA8888 premultiplied alpha blend on 4 pixels:
+    // src = [20, 40, 60, 128] = 0x803c2814
+    // dst = [80, 120, 160, 255] = 0xffa07850
+    // inv_a = 127:
+    //   R = 20 + ((80*127 + 128) >> 8) = 20 + 40 = 60
+    //   G = 40 + ((120*127 + 128) >> 8) = 40 + 60 = 100
+    //   B = 60 + ((160*127 + 128) >> 8) = 60 + 79 = 139
+    //   A = 128 + ((255*127 + 128) >> 8) = 128 + 127 = 255
+    movz w4, #0x2814
+    movk w4, #0x803c, lsl #16
+    dup v0.4s, w4
+    str q0, [sp, #16]
+    movz w5, #0x7850
+    movk w5, #0xffa0, lsl #16
+    dup v1.4s, w5
+    str q1, [sp, #32]
+
+    add x0, sp, #32
+    add x1, sp, #16
+    bl @rgba_blend_4px_neon
+    ldrb w6, [sp, #32]
+    cmp w6, #60
+    b.ne .fail3
+    ldrb w6, [sp, #33]
+    cmp w6, #100
+    b.ne .fail3
+    ldrb w6, [sp, #34]
+    cmp w6, #139
+    b.ne .fail3
+    ldrb w6, [sp, #35]
+    cmp w6, #255
+    b.ne .fail3
+
+    add sp, sp, #64
+    mov x0, #77
+    movz x8, #93
+    svc #0
+.fail1:
+    mov x0, #1
+    movz x8, #93
+    svc #0
+.fail2:
+    mov x0, #2
+    movz x8, #93
+    svc #0
+.fail3:
+    mov x0, #3
+    movz x8, #93
+    svc #0
+}
+
+fn vt_scan_ascii_neon(buf: ptr, len: i64) -> i64 {
+    movi v6.16b, #0x1f
+    movi v7.16b, #0x7f
+    movi v5.16b, #0xff
+    mov x2, #0
+.loop16:
+    sub x3, x1, x2
+    cmp x3, #16
+    b.lt .done
+    ldr q0, [x0]
+    cmgt v1.16b, v0.16b, v6.16b
+    cmeq v2.16b, v0.16b, v7.16b
+    bic v1.16b, v1.16b, v2.16b
+    // stop_mask = ~printable = v5 ^ v1
+    eor v3.16b, v1.16b, v5.16b
+    // Compress 16 byte-masks into 64-bit nibble mask via shrn v3.8b, v3.8h, #4
+    shrn v4.8b, v3.8h, #4
+    fmov x4, d4
+    cbnz x4, .hit
+    add x0, x0, #16
+    add x2, x2, #16
+    b .loop16
+.hit:
+    rbit x4, x4
+    clz x4, x4
+    lsr x4, x4, #2
+    add x2, x2, x4
+.done:
+    mov x0, x2
+    ret
+}
+
+fn rgba_blend_4px_neon(dst: ptr, src: ptr) -> void {
+    ldr q0, [x1]
+    ldr q1, [x0]
+    // Build alpha-splat shuffle indices [3,3,3,3, 7,7,7,7, 11,11,11,11, 15,15,15,15] in v5
+    movz x2, #0x0303
+    movk x2, #0x0303, lsl #16
+    movk x2, #0x0707, lsl #32
+    movk x2, #0x0707, lsl #48
+    movz x3, #0x0b0b
+    movk x3, #0x0b0b, lsl #16
+    movk x3, #0x0f0f, lsl #32
+    movk x3, #0x0f0f, lsl #48
+    sub sp, sp, #16
+    str x2, [sp]
+    str x3, [sp, #8]
+    ldr q5, [sp]
+    add sp, sp, #16
+
+    movi v6.16b, #0xff
+    tbl v2.16b, v0.16b, v5.16b
+    sub v2.16b, v6.16b, v2.16b
+
+    // 128 in 8h
+    mov w4, #128
+    dup v7.8h, w4
+
+    // Low 2 pixels (8 bytes -> 8h)
+    umull v3.8h, v1.8b, v2.8b
+    add v3.8h, v3.8h, v7.8h
+    ushr v3.8h, v3.8h, #8
+    uxtl v4.8h, v0.8b
+    add v3.8h, v3.8h, v4.8h
+
+    // High 2 pixels
+    umull2 v16.8h, v1.16b, v2.16b
+    add v16.8h, v16.8h, v7.8h
+    ushr v16.8h, v16.8h, #8
+    uxtl2 v17.8h, v0.16b
+    add v16.8h, v16.8h, v17.8h
+
+    uqxtn v18.8b, v3.8h
+    uqxtn2 v18.16b, v16.8h
+    str q18, [x0]
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse aarch64 neon byte simd qemu");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "ABI errors: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble aarch64 neon byte simd qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-aarch64", 183, &code);
+    assert_eq!(exit_code, 77, "aarch64 NEON VT+tbl+RGBA qemu test failed with code {exit_code}");
+}
+
+#[test]
+fn executes_riscv64_rvv_vt_scanner_vrgather_and_rgba_blend_on_qemu() {
+    if Command::new("qemu-riscv64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch riscv64
+.abi lp64d
+
+.export fn [naked] _start() -> void {
+    addi sp, sp, -64
+
+    // 1. Prepare 16-byte VT buffer on stack: 11x 'A'(0x41), ESC(0x1b) at [11], 4x 'A'
+    li t0, 16
+    vsetvli t1, t0, e8, m1, ta, ma
+    li t2, 0x41
+    vmv.v.x v1, t2
+    vse8.v v1, (sp)
+    li t2, 0x1b
+    sb t2, 11(sp)
+
+    mv a0, sp
+    li a1, 16
+    call @vt_scan_ascii_rvv
+    li t0, 11
+    bne a0, t0, .fail1
+
+    // 2. Test vrgather.vv nibble-to-hex lookup (index 10 -> 'a'=97)
+    li t0, 0x3736353433323130
+    sd t0, 48(sp)
+    li t0, 0x6665646362613938
+    sd t0, 56(sp)
+    addi t1, sp, 48
+    li t0, 16
+    vsetvli t2, t0, e8, m1, ta, ma
+    vle8.v v1, (t1)
+    vmv.v.i v2, 10
+    vrgather.vv v3, v1, v2
+    vse8.v v3, (t1)
+    lbu t3, 48(sp)
+    li t4, 97
+    bne t3, t4, .fail2
+
+    // 3. Test RVV RGBA8888 alpha blend on 2 pixels (8 bytes = mf2 at VLEN=128):
+    // src = [20, 40, 60, 128] -> 0x803c2814, dst = [80, 120, 160, 255] -> 0xffa07850
+    // Expected: [60, 100, 139, 255]
+    li t0, 0x803c2814803c2814
+    sd t0, 16(sp)
+    li t0, 0xffa07850ffa07850
+    sd t0, 32(sp)
+    addi a0, sp, 32
+    addi a1, sp, 16
+    call @rgba_blend_2px_rvv
+    lbu t1, 32(sp)
+    li t2, 60
+    bne t1, t2, .fail3
+    lbu t1, 33(sp)
+    li t2, 100
+    bne t1, t2, .fail3
+    lbu t1, 34(sp)
+    li t2, 139
+    bne t1, t2, .fail3
+    lbu t1, 35(sp)
+    li t2, 255
+    bne t1, t2, .fail3
+
+    addi sp, sp, 64
+    li a0, 88
+    li a7, 93
+    ecall
+.fail1:
+    li a0, 1
+    li a7, 93
+    ecall
+.fail2:
+    li a0, 2
+    li a7, 93
+    ecall
+.fail3:
+    li a0, 3
+    li a7, 93
+    ecall
+}
+
+fn vt_scan_ascii_rvv(buf: ptr, len: i64) -> i64 {
+    li t0, 0
+    li t4, 0x1f
+    li t5, 0x7f
+.loop:
+    sub t1, a1, t0
+    beqz t1, .done
+    vsetvli t2, t1, e8, m1, ta, ma
+    add t3, a0, t0
+    vle8.v v1, (t3)
+    // printable = (v1 >s 0x1f) & ~(v1 == 0x7f)
+    vmsgt.vx v2, v1, t4
+    vmseq.vx v3, v1, t5
+    vmandn.mm v4, v2, v3
+    // stop = ~printable = vmnand(v4, v4)
+    vmnand.mm v0, v4, v4
+    vfirst.m t6, v0
+    bgez t6, .hit
+    add t0, t0, t2
+    j .loop
+.hit:
+    add t0, t0, t6
+.done:
+    mv a0, t0
+    ret
+}
+
+fn rgba_blend_2px_rvv(dst: ptr, src: ptr) -> void {
+    // Process 8 bytes (2 RGBA pixels) using e8,mf2 -> widens cleanly to e16,m1!
+    li t0, 8
+    vsetvli t1, t0, e8, mf2, ta, ma
+    vle8.v v1, (a1)
+    vle8.v v2, (a0)
+    // Alpha splat indices [3,3,3,3, 7,7,7,7] on stack
+    addi sp, sp, -16
+    li t2, 0x0707070703030303
+    sd t2, 0(sp)
+    vle8.v v3, (sp)
+    addi sp, sp, 16
+    vrgather.vv v4, v1, v3
+    li t3, 255
+    vrsub.vx v4, v4, t3
+    // Widen multiply dst * (255 - alpha) -> e16,m1 in v6
+    vwmulu.vv v6, v2, v4
+    vsetvli t1, t0, e16, m1, ta, ma
+    li t4, 128
+    vadd.vx v6, v6, t4
+    vsrl.vi v6, v6, 8
+    // Narrow back to e8,mf2 with shift=0 (exact truncation, no VXRM double-rounding)
+    vsetvli t1, t0, e8, mf2, ta, ma
+    vnclipu.wi v7, v6, 0
+    vsaddu.vv v7, v7, v1
+    vse8.v v7, (a0)
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse riscv64 rvv byte simd qemu");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "ABI errors: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble riscv64 rvv byte simd qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under_args("qemu-riscv64", &["-cpu", "rv64,v=true,vlen=128"], 243, &code);
+    assert_eq!(exit_code, 88, "riscv64 RVV VT+vrgather+RGBA qemu test failed with code {exit_code}");
 }
