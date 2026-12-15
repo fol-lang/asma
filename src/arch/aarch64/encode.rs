@@ -437,15 +437,17 @@ pub fn encode_inst(
         }
     }
 
-    // Logical: and, ands, orr, eor, bic, orn, eon, tst, mvn
+    // Logical: and, ands, orr, eor, bic, orn, eon, tst, mvn (with optional shifted register)
     if matches!(m, "and" | "ands" | "orr" | "eor" | "bic" | "orn" | "eon" | "tst" | "mvn") {
-        let (opc, n_inv, rd, rn, rhs) = match m {
+        let (opc, n_inv, rd, rn, rhs, extra) = match m {
             "tst" => match ops.as_slice() {
-                [Operand::Reg(rn), rhs] => (3u32, 0u32, zero_like(rn), rn.clone(), rhs),
+                [Operand::Reg(rn), rhs] => (3u32, 0u32, zero_like(rn), rn.clone(), rhs, None),
+                [Operand::Reg(rn), rhs, ex] => (3u32, 0u32, zero_like(rn), rn.clone(), rhs, Some(ex)),
                 _ => return Err(err("M1011", "tst expects 2 operands", span)),
             },
             "mvn" => match ops.as_slice() {
-                [Operand::Reg(rd), rhs] => (1u32, 1u32, rd.clone(), zero_like(rd), rhs),
+                [Operand::Reg(rd), rhs] => (1u32, 1u32, rd.clone(), zero_like(rd), rhs, None),
+                [Operand::Reg(rd), rhs, ex] => (1u32, 1u32, rd.clone(), zero_like(rd), rhs, Some(ex)),
                 _ => return Err(err("M1011", "mvn expects 2 operands", span)),
             },
             _ => {
@@ -461,7 +463,10 @@ pub fn encode_inst(
                 };
                 match ops.as_slice() {
                     [Operand::Reg(rd), Operand::Reg(rn), rhs] => {
-                        (opc, n_inv, rd.clone(), rn.clone(), rhs)
+                        (opc, n_inv, rd.clone(), rn.clone(), rhs, None)
+                    }
+                    [Operand::Reg(rd), Operand::Reg(rn), rhs, ex] => {
+                        (opc, n_inv, rd.clone(), rn.clone(), rhs, Some(ex))
                     }
                     _ => return Err(err("M1011", format!("{m} expects 3 operands"), span)),
                 }
@@ -469,12 +474,28 @@ pub fn encode_inst(
         };
         match rhs {
             Operand::Reg(rm) => {
+                let (shift_bits, imm6) = match extra {
+                    None => (0u32, 0u32),
+                    Some(Operand::Shift { kind, amount }) => {
+                        let sb = match kind {
+                            ShiftKind::Lsl => 0u32,
+                            ShiftKind::Lsr => 1,
+                            ShiftKind::Asr => 2,
+                            ShiftKind::Ror => 3,
+                            _ => return Err(err("M1012", "invalid shift for logical register op", span)),
+                        };
+                        (sb, (*amount as u32) & 0x3f)
+                    }
+                    _ => return Err(err("M1011", "invalid shift operand", span)),
+                };
                 return Ok(word(
                     sf(&rd)
                         | (opc << 29)
                         | 0x0a00_0000
+                        | (shift_bits << 22)
                         | (n_inv << 21)
                         | (rnum(rm) << 16)
+                        | (imm6 << 10)
                         | (rnum(&rn) << 5)
                         | rnum(&rd),
                 ));
@@ -644,13 +665,13 @@ pub fn encode_inst(
                 "ldrsw" => (2, 2, 4),
                 "str" => {
                     if matches!(rt.class, RegClass::Fp | RegClass::Vec) {
-                        return encode_fp_ldst(rt, base, mem.disp, false, span);
+                        return encode_fp_ldst(rt, base, mem.disp, mem.index_mode, false, span);
                     }
                     if rt.width == 64 { (3, 0, 8) } else { (2, 0, 4) }
                 }
                 "ldr" => {
                     if matches!(rt.class, RegClass::Fp | RegClass::Vec) {
-                        return encode_fp_ldst(rt, base, mem.disp, true, span);
+                        return encode_fp_ldst(rt, base, mem.disp, mem.index_mode, true, span);
                     }
                     if rt.width == 64 { (3, 1, 8) } else { (2, 1, 4) }
                 }
@@ -788,6 +809,7 @@ fn encode_fp_ldst(
     rt: &Reg,
     base: &Reg,
     disp: i64,
+    index_mode: MemIndexMode,
     is_load: bool,
     span: Option<Span>,
 ) -> Result<EncodedArmInst, AsmaError> {
@@ -798,17 +820,75 @@ fn encode_fp_ldst(
     } else {
         (2u32, 4i64, u32::from(is_load))
     };
-    if disp < 0 || disp % scale != 0 || (disp / scale) > 0xfff {
-        return Err(err("M1012", "FP/SIMD load/store offset out of range", span));
+    match index_mode {
+        MemIndexMode::Offset => {
+            if disp >= 0 && disp % scale == 0 && (disp / scale) <= 0xfff {
+                let imm12 = (disp / scale) as u32;
+                return Ok(word(
+                    (size << 30) | 0x3d00_0000 | (opc << 22) | (imm12 << 10) | (rnum(base) << 5) | rnum(rt),
+                ));
+            }
+            if (-256..=255).contains(&disp) {
+                let imm9 = (disp as i32 as u32) & 0x1ff;
+                return Ok(word(
+                    (size << 30) | 0x3c00_0000 | (opc << 22) | (imm9 << 12) | (rnum(base) << 5) | rnum(rt),
+                ));
+            }
+            Err(err("M1012", "FP/SIMD load/store offset out of range", span))
+        }
+        MemIndexMode::PreIndex | MemIndexMode::PostIndex => {
+            if !(-256..=255).contains(&disp) {
+                return Err(err("M1012", "FP/SIMD pre/post-index offset must be in -256..=255", span));
+            }
+            let imm9 = (disp as i32 as u32) & 0x1ff;
+            let mode_bits = if index_mode == MemIndexMode::PreIndex { 3u32 } else { 1u32 };
+            Ok(word(
+                (size << 30)
+                    | 0x3c00_0000
+                    | (opc << 22)
+                    | (imm9 << 12)
+                    | (mode_bits << 10)
+                    | (rnum(base) << 5)
+                    | rnum(rt),
+            ))
+        }
     }
-    let imm12 = (disp / scale) as u32;
-    Ok(word(
-        (size << 30) | 0x3d00_0000 | (opc << 22) | (imm12 << 10) | (rnum(base) << 5) | rnum(rt),
-    ))
 }
 
 fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<u32>, AsmaError> {
     match m {
+        "movi" => {
+            if let [Operand::Reg(rd), Operand::Imm(0)] = ops {
+                if rd.class == RegClass::Fp && rd.width == 64 {
+                    return Ok(Some(0x2f00_e400 | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", "movi expects (d_reg, #0)", span));
+        }
+        "fmadd" | "fmsub" | "fnmadd" | "fnmsub" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), Operand::Reg(ra)] = ops {
+                if rd.class == RegClass::Fp && rn.class == RegClass::Fp && rm.class == RegClass::Fp && ra.class == RegClass::Fp {
+                    let ftype = u32::from(rd.width == 64);
+                    let (o1, o0) = match m {
+                        "fmadd" => (0u32, 0u32),
+                        "fmsub" => (0, 1),
+                        "fnmadd" => (1, 0),
+                        _ => (1, 1),
+                    };
+                    return Ok(Some(
+                        0x1f00_0000
+                            | (ftype << 22)
+                            | (o1 << 21)
+                            | (rnum(rm) << 16)
+                            | (o0 << 15)
+                            | (rnum(ra) << 10)
+                            | (rnum(rn) << 5)
+                            | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (fd, fn, fm, fa)"), span));
+        }
         "fadd" | "fsub" | "fmul" | "fdiv" | "fmla" | "fmls" => {
             if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
                 if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {

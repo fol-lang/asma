@@ -785,6 +785,9 @@ pub fn encode_inst(
             [Operand::Reg(dst), Operand::Reg(src), Operand::Imm(imm)]
                 if dst.width == src.width && dst.width >= 16 =>
             {
+                if dst.width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(imm) {
+                    return Err(err("M1012", "imul immediate exceeds signed 32-bit range", span));
+                }
                 if dst.width == 16 {
                     out.push(0x66);
                 }
@@ -799,6 +802,29 @@ pub fn encode_inst(
                     out.extend_from_slice(&(*imm as i32).to_le_bytes());
                 }
                 return Ok(done(out, None, None));
+            }
+            [Operand::Reg(dst), Operand::Mem(mem), Operand::Imm(imm)] if dst.width >= 16 => {
+                if dst.width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(imm) {
+                    return Err(err("M1012", "imul immediate exceeds signed 32-bit range", span));
+                }
+                if dst.width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_mem(&mut out, dst.width == 64, Some(dst), mem, span)?;
+                if (-128..=127).contains(imm) {
+                    out.push(0x6b);
+                    emit_mem_operands(&mut out, dst.id, mem, 1, &mut reloc, span)?;
+                    out.push(*imm as i8 as u8);
+                } else if dst.width == 16 {
+                    out.push(0x69);
+                    emit_mem_operands(&mut out, dst.id, mem, 2, &mut reloc, span)?;
+                    out.extend_from_slice(&(*imm as i16).to_le_bytes());
+                } else {
+                    out.push(0x69);
+                    emit_mem_operands(&mut out, dst.id, mem, 4, &mut reloc, span)?;
+                    out.extend_from_slice(&(*imm as i32).to_le_bytes());
+                }
+                return Ok(done(out, reloc, None));
             }
             _ => return Err(err("M1011", "invalid imul operands", span)),
         }
@@ -828,6 +854,9 @@ pub fn encode_inst(
                 Ok(done(out, None, None))
             }
             (Operand::Reg(dst), Operand::Imm(imm)) => {
+                if dst.width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(imm) {
+                    return Err(err("M1012", "test immediate exceeds signed 32-bit range", span));
+                }
                 if dst.width == 16 {
                     out.push(0x66);
                 }
@@ -842,6 +871,32 @@ pub fn encode_inst(
                     out.extend_from_slice(&(*imm as i32).to_le_bytes());
                 }
                 Ok(done(out, None, None))
+            }
+            (Operand::Mem(mem), Operand::Imm(imm)) => {
+                let width = mem.size_hint.ok_or_else(|| {
+                    err("M1013", "test on memory with immediate requires byte/word/dword/qword ptr", span)
+                })?;
+                if width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(imm) {
+                    return Err(err("M1012", "test immediate exceeds signed 32-bit range", span));
+                }
+                let imm_len = match width {
+                    8 => 1,
+                    16 => 2,
+                    32 | 64 => 4,
+                    _ => return Err(err("M1014", "unsupported memory width in test", span)),
+                };
+                if width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_mem(&mut out, width == 64, None, mem, span)?;
+                out.push(if width == 8 { 0xf6 } else { 0xf7 });
+                emit_mem_operands(&mut out, 0, mem, imm_len, &mut reloc, span)?;
+                match width {
+                    8 => out.push(*imm as u8),
+                    16 => out.extend_from_slice(&(*imm as u16).to_le_bytes()),
+                    _ => out.extend_from_slice(&(*imm as i32).to_le_bytes()),
+                }
+                Ok(done(out, reloc, None))
             }
             (Operand::Mem(mem), Operand::Reg(src)) => {
                 if src.width == 16 {
@@ -889,6 +944,43 @@ pub fn encode_inst(
                 out.push(if dst.width == 8 { 0xd2 } else { 0xd3 });
                 out.push(modrm(3, ext, hw_reg_code(dst)));
                 Ok(done(out, None, None))
+            }
+            (Operand::Mem(mem), Operand::Imm(1)) => {
+                let width = mem.size_hint.ok_or_else(|| {
+                    err("M1013", format!("{m} on memory requires byte/word/dword/qword ptr"), span)
+                })?;
+                if width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_mem(&mut out, width == 64, None, mem, span)?;
+                out.push(if width == 8 { 0xd0 } else { 0xd1 });
+                emit_mem_operands(&mut out, ext, mem, 0, &mut reloc, span)?;
+                Ok(done(out, reloc, None))
+            }
+            (Operand::Mem(mem), Operand::Imm(imm)) => {
+                let width = mem.size_hint.ok_or_else(|| {
+                    err("M1013", format!("{m} on memory requires byte/word/dword/qword ptr"), span)
+                })?;
+                if width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_mem(&mut out, width == 64, None, mem, span)?;
+                out.push(if width == 8 { 0xc0 } else { 0xc1 });
+                emit_mem_operands(&mut out, ext, mem, 1, &mut reloc, span)?;
+                out.push(*imm as u8);
+                Ok(done(out, reloc, None))
+            }
+            (Operand::Mem(mem), Operand::Reg(cnt)) if cnt.name == "cl" => {
+                let width = mem.size_hint.ok_or_else(|| {
+                    err("M1013", format!("{m} on memory requires byte/word/dword/qword ptr"), span)
+                })?;
+                if width == 16 {
+                    out.push(0x66);
+                }
+                emit_rex_mem(&mut out, width == 64, None, mem, span)?;
+                out.push(if width == 8 { 0xd2 } else { 0xd3 });
+                emit_mem_operands(&mut out, ext, mem, 0, &mut reloc, span)?;
+                Ok(done(out, reloc, None))
             }
             _ => Err(err("M1011", format!("invalid shift operands for {m}"), span)),
         };
@@ -999,6 +1091,9 @@ fn encode_mov(
             let width = mem.size_hint.ok_or_else(|| {
                 err("M1013", "mov to memory with immediate requires byte/word/dword/qword ptr", span)
             })?;
+            if width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(v) {
+                return Err(err("M1012", "mov qword ptr immediate exceeds signed 32-bit range", span));
+            }
             let imm_len = match width {
                 8 => 1,
                 16 => 2,
@@ -1108,6 +1203,9 @@ fn encode_alu(
             let width = mem.size_hint.ok_or_else(|| {
                 err("M1013", "ALU immediate on memory requires byte/word/dword/qword ptr", span)
             })?;
+            if width == 64 && !(i32::MIN as i64..=i32::MAX as i64).contains(v) {
+                return Err(err("M1012", "ALU qword ptr immediate exceeds signed 32-bit range", span));
+            }
             let short_imm = width > 8 && (-128..=127).contains(v);
             let imm_len = if width == 8 || short_imm {
                 1

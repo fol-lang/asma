@@ -382,3 +382,200 @@ fn round_to_i64(x: f64) -> i64 {
     let exit_code = run_elf_under("qemu-riscv64", 243, &code);
     assert_eq!(exit_code, 88, "riscv64 li + multi-fn + fmadd.d test failed with code {exit_code}");
 }
+
+#[test]
+fn executes_aarch64_stack_args_and_fp_fmadd_loop_on_qemu() {
+    if Command::new("qemu-aarch64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch aarch64
+.abi aapcs64
+
+.export fn [naked] _start() -> void {
+    // Pass 10 GPR args: x0..x7 = 1..8, stack [sp+0]=30, [sp+8]=40 => sum = 106
+    sub sp, sp, #16
+    mov x9, #30
+    mov x10, #40
+    str x9, [sp, #0]
+    str x10, [sp, #8]
+    mov x0, #1
+    mov x1, #2
+    mov x2, #3
+    mov x3, #4
+    mov x4, #5
+    mov x5, #6
+    mov x6, #7
+    mov x7, #8
+    bl @sum10_arm64
+    add sp, sp, #16
+    cmp x0, #106
+    b.ne .fail1
+
+    // Test movi d0, #0 + post-index ldr d1, [x0], #8 + scalar fmadd + shifted eor
+    sub sp, sp, #32
+    movz x9, #0x4000, lsl #48   // 2.0
+    str x9, [sp, #0]
+    movz x9, #0x4010, lsl #48   // 4.0
+    str x9, [sp, #8]
+    movz x9, #0x4008, lsl #48   // 3.0
+    str x9, [sp, #16]
+    movz x9, #0x4014, lsl #48   // 5.0
+    str x9, [sp, #24]
+    mov x0, sp
+    add x1, sp, #16
+    mov x2, #2
+    bl @dot_scalar_fmadd
+    add sp, sp, #32
+    fcvtzs x0, d0
+    // 2*3 + 4*5 = 26
+    cmp x0, #26
+    b.ne .fail2
+
+    // Exit 99 on success
+    mov x0, #99
+    movz x8, #93
+    svc #0
+.fail1:
+    mov x0, #1
+    movz x8, #93
+    svc #0
+.fail2:
+    mov x0, #2
+    movz x8, #93
+    svc #0
+}
+
+fn sum10_arm64(
+    a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64
+) -> i64 {
+    add x0, $a, $b
+    add x0, x0, $c
+    add x0, x0, $d
+    add x0, x0, $e
+    add x0, x0, $f
+    add x0, x0, $g
+    add x0, x0, $h
+    ldr x9, $i
+    ldr x10, $j
+    add x0, x0, x9
+    add x0, x0, x10
+    ret
+}
+
+fn dot_scalar_fmadd(a: ptr, b: ptr, n: i64) -> f64 {
+    movi d0, #0
+    cmp x2, #1
+    b.lt .done
+.loop:
+    ldr d1, [x0], #8
+    ldr d2, [x1], #8
+    fmadd d0, d1, d2, d0
+    subs x2, x2, #1
+    b.ne .loop
+.done:
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse aarch64 stack+fmadd");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "ABI errors: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble aarch64 stack+fmadd");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-aarch64", 183, &code);
+    assert_eq!(exit_code, 99, "aarch64 stack-args + fmadd failed with code {exit_code}");
+}
+
+#[test]
+fn executes_riscv64_stack_args_and_div_rem_on_qemu() {
+    if Command::new("qemu-riscv64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch riscv64
+.abi lp64d
+
+.export fn [naked] _start() -> void {
+    // Pass 10 GPR args: a0..a7 = 1..8, stack 0(sp)=50, 8(sp)=60 => sum = 146
+    addi sp, sp, -16
+    li t0, 50
+    li t1, 60
+    sd t0, 0(sp)
+    sd t1, 8(sp)
+    li a0, 1
+    li a1, 2
+    li a2, 3
+    li a3, 4
+    li a4, 5
+    li a5, 6
+    li a6, 7
+    li a7, 8
+    call @sum10_rv64
+    addi sp, sp, 16
+    li t0, 146
+    bne a0, t0, .fail1
+
+    // Test gcd(462, 1071) == 21 using remu
+    li a0, 462
+    li a1, 1071
+    call @gcd_rv64
+    li t0, 21
+    bne a0, t0, .fail2
+
+    li a0, 66
+    li a7, 93
+    ecall
+.fail1:
+    li a0, 1
+    li a7, 93
+    ecall
+.fail2:
+    li a0, 2
+    li a7, 93
+    ecall
+}
+
+fn sum10_rv64(
+    a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64
+) -> i64 {
+    add a0, $a, $b
+    add a0, a0, $c
+    add a0, a0, $d
+    add a0, a0, $e
+    add a0, a0, $f
+    add a0, a0, $g
+    add a0, a0, $h
+    ld t0, $i
+    ld t1, $j
+    add a0, a0, t0
+    add a0, a0, t1
+    ret
+}
+
+fn gcd_rv64(a: u64, b: u64) -> u64 {
+    beqz a1, .done
+.loop:
+    remu t0, a0, a1
+    mv a0, a1
+    mv a1, t0
+    bnez a1, .loop
+.done:
+    ret
+}
+"#;
+    let module = parse_module(src).expect("parse riscv64 stack+gcd");
+    let report = asma::analyze::analyze_module(&module);
+    assert!(
+        report.diagnostics.iter().all(|d| d.severity != asma::diag::DiagSeverity::Error),
+        "ABI errors: {:?}",
+        report.diagnostics
+    );
+    let assembled = assemble_module(&module).expect("assemble riscv64 stack+gcd");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-riscv64", 243, &code);
+    assert_eq!(exit_code, 66, "riscv64 stack-args + gcd failed with code {exit_code}");
+}

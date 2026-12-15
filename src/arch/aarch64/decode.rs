@@ -293,11 +293,13 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0x1f00_0000) == 0x0a00_0000 {
         let is64 = (w >> 31) != 0;
         let opc = (w >> 29) & 3;
+        let shift_bits = (w >> 22) & 3;
         let n_inv = (w >> 21) & 1;
         let rm = gpr((w >> 16) & 31, is64);
+        let imm6 = ((w >> 10) & 0x3f) as u8;
         let rn_id = (w >> 5) & 31;
         let rd = gpr(w & 31, is64);
-        if opc == 1 && n_inv == 0 && rn_id == 31 && ((w >> 10) & 0x3f) == 0 {
+        if opc == 1 && n_inv == 0 && rn_id == 31 && imm6 == 0 {
             return Ok(Instruction::new(
                 Arch::Aarch64,
                 "mov",
@@ -314,11 +316,17 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             (3, 0) => "ands",
             _ => "bics",
         };
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            mnem,
-            vec![Operand::Reg(rd), Operand::Reg(gpr(rn_id, is64)), Operand::Reg(rm)],
-        ));
+        let mut ops = vec![Operand::Reg(rd), Operand::Reg(gpr(rn_id, is64)), Operand::Reg(rm)];
+        if imm6 > 0 {
+            let kind = match shift_bits {
+                1 => ShiftKind::Lsr,
+                2 => ShiftKind::Asr,
+                3 => ShiftKind::Ror,
+                _ => ShiftKind::Lsl,
+            };
+            ops.push(Operand::Shift { kind, amount: imm6 });
+        }
+        return Ok(Instruction::new(Arch::Aarch64, mnem, ops));
     }
     // Conditional select
     if (w & 0x1fe0_0800) == 0x1a80_0000 {
@@ -526,14 +534,45 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             ],
         ));
     }
-    // Load/store pre/post/unscaled immediate
+    // Load/store pre/post/unscaled immediate (GPR and FP/SIMD)
     if (w & 0x3b20_0000) == 0x3800_0000 {
         let size = (w >> 30) & 3;
+        let is_fp = (w >> 26) & 1 != 0;
         let opc = (w >> 22) & 3;
         let imm9 = sext((w >> 12) & 0x1ff, 9);
         let mode = (w >> 10) & 3;
         let rn = xreg_sp(((w >> 5) & 31) as u8);
         let rt_id = w & 31;
+        let index_mode = match mode {
+            1 => MemIndexMode::PostIndex,
+            3 => MemIndexMode::PreIndex,
+            _ => MemIndexMode::Offset,
+        };
+        if is_fp {
+            let (mnem, rt) = if size == 0 && opc >= 2 {
+                (
+                    if opc == 3 { "ldr" } else { "str" },
+                    crate::arch::aarch64::regs::qreg(rt_id as u8),
+                )
+            } else {
+                let mnem = if opc == 1 { "ldr" } else { "str" };
+                let rt = if size == 3 { dreg(rt_id as u8) } else { sreg(rt_id as u8) };
+                (mnem, rt)
+            };
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                mnem,
+                vec![
+                    Operand::Reg(rt),
+                    Operand::Mem(MemAddr {
+                        base: Some(rn),
+                        disp: imm9,
+                        index_mode,
+                        ..MemAddr::default()
+                    }),
+                ],
+            ));
+        }
         let (mnem, is64) = match (size, opc) {
             (0, 0) => ("strb", false),
             (0, 1) => ("ldrb", false),
@@ -544,11 +583,6 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             (2, 2) => ("ldrsw", true),
             (3, 0) => ("str", true),
             _ => ("ldr", true),
-        };
-        let index_mode = match mode {
-            1 => MemIndexMode::PostIndex,
-            3 => MemIndexMode::PreIndex,
-            _ => MemIndexMode::Offset,
         };
         return Ok(Instruction::new(
             Arch::Aarch64,
@@ -650,6 +684,38 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             Arch::Aarch64,
             mnem,
             vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
+    }
+
+    // NEON scalar movi d_reg, #0
+    if (w & 0xffff_ffe0) == 0x2f00_e400 {
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "movi",
+            vec![Operand::Reg(dreg((w & 31) as u8)), Operand::Imm(0)],
+        ));
+    }
+    // Scalar FP FMA (fmadd, fmsub, fnmadd, fnmsub)
+    if (w & 0xff00_0000) == 0x1f00_0000 {
+        let is64 = ((w >> 22) & 3) == 1;
+        let o1 = (w >> 21) & 1;
+        let o0 = (w >> 15) & 1;
+        let mk = |id: u32| if is64 { dreg((id & 31) as u8) } else { sreg((id & 31) as u8) };
+        let mnem = match (o1, o0) {
+            (0, 0) => "fmadd",
+            (0, 1) => "fmsub",
+            (1, 0) => "fnmadd",
+            _ => "fnmsub",
+        };
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![
+                Operand::Reg(mk(w)),
+                Operand::Reg(mk(w >> 5)),
+                Operand::Reg(mk(w >> 16)),
+                Operand::Reg(mk(w >> 10)),
+            ],
         ));
     }
 

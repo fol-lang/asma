@@ -95,6 +95,9 @@ fn decode_one(buf: &[u8], base_off: usize) -> Result<(Instruction, usize), AsmaE
                 p.repne_f2 = true;
                 i += 1;
             }
+            0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {
+                i += 1;
+            }
             0x40..=0x4f => {
                 p.rex = Some(buf[i]);
                 i += 1;

@@ -13,6 +13,8 @@ pub struct ObjectRelocation {
     pub offset: u64,
     pub symbol: String,
     pub addend: i64,
+    #[serde(default)]
+    pub same_section_target: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,25 +87,43 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
         let data = sec.data().unwrap_or(&[]).to_vec();
         let mut relocations = Vec::new();
         for (offset, rel) in sec.relocations() {
-            let sym_name = match rel.target() {
-                object::RelocationTarget::Symbol(idx) => file
-                    .symbol_by_index(idx)
-                    .ok()
-                    .and_then(|s| s.name().ok())
-                    .unwrap_or("")
-                    .to_string(),
-                object::RelocationTarget::Section(idx) => file
-                    .section_by_index(idx)
-                    .ok()
-                    .and_then(|s| s.name().ok())
-                    .unwrap_or("")
-                    .to_string(),
-                _ => String::new(),
+            if matches!(
+                rel.flags(),
+                object::RelocationFlags::Elf { r_type } if arch == Arch::Riscv64 && r_type == object::elf::R_RISCV_RELAX
+            ) {
+                continue;
+            }
+            let (sym_name, same_section_target) = match rel.target() {
+                object::RelocationTarget::Symbol(idx) => {
+                    if let Ok(s) = file.symbol_by_index(idx) {
+                        let name = s.name().unwrap_or("").to_string();
+                        let same_sec = (s.section_index() == Some(sec.index()))
+                            .then(|| (s.address() as i64 + rel.addend() - sec.address() as i64))
+                            .and_then(|v| u64::try_from(v).ok());
+                        (name, same_sec)
+                    } else {
+                        (String::new(), None)
+                    }
+                }
+                object::RelocationTarget::Section(idx) => {
+                    let name = file
+                        .section_by_index(idx)
+                        .ok()
+                        .and_then(|s| s.name().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let same_sec = (idx == sec.index())
+                        .then(|| rel.addend())
+                        .and_then(|v| u64::try_from(v).ok());
+                    (name, same_sec)
+                }
+                _ => (String::new(), None),
             };
             relocations.push(ObjectRelocation {
                 offset,
                 symbol: sym_name,
                 addend: rel.addend(),
+                same_section_target,
             });
         }
         sections.push(RawSection {
@@ -248,10 +268,21 @@ fn decode_slice_as_function(
             let r_start = base_offset + cur as u64;
             let r_end = r_start + len as u64;
             if rel.offset >= r_start && rel.offset < r_end && !rel.symbol.is_empty() {
+                let in_fn_target = rel.same_section_target.and_then(|t| {
+                    if t >= base_offset && t < base_offset + slice.len() as u64 {
+                        Some((t - base_offset) as usize)
+                    } else {
+                        None
+                    }
+                });
                 for op in &mut inst.operands {
                     match op {
                         Operand::Label(_) => {
-                            *op = Operand::Symbol(SymbolRef::plain(rel.symbol.clone()));
+                            if let Some(local_off) = in_fn_target {
+                                *op = Operand::Label(format!(".L_{local_off:x}"));
+                            } else {
+                                *op = Operand::Symbol(SymbolRef::plain(rel.symbol.clone()));
+                            }
                         }
                         Operand::Mem(mem) if mem.rip_relative => {
                             mem.symbol = Some(SymbolRef::plain(rel.symbol.clone()));

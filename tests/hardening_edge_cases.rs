@@ -457,3 +457,153 @@ fn aarch64_range_checks_and_shifted_mov_match_clang() {
     let got = assemble_module(&parse_module(src).unwrap()).unwrap().sections[0].bytes.clone();
     assert_eq!(got, expected, "aarch64 shifted/neg mov mismatch");
 }
+
+#[test]
+fn x86_64_round2_mem_ops_lock_atomics_and_range_rejections() {
+    // Out-of-i32-range 64-bit immediates must fail M1012 instead of silently truncating
+    for bad in [
+        "mov qword ptr [rdi], 0x100000000",
+        "add qword ptr [rdi], 0x100000000",
+        "test rax, 0x100000000",
+        "test qword ptr [rdi], 0x100000000",
+        "imul rax, rbx, 0x100000000",
+        "imul rax, [rdi], 0x100000000",
+    ] {
+        let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n    {bad}\n}}\n");
+        let m = parse_module(&src).unwrap_or_else(|e| panic!("parse '{bad}': {e}"));
+        assert!(assemble_module(&m).is_err(), "expected M1012 range error for '{bad}'");
+    }
+
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let cases: &[(&str, &str)] = &[
+        ("xchg rax, r8", "xchg rax, r8"),
+        ("xchg eax, r8d", "xchg eax, r8d"),
+        ("pause", "pause"),
+        ("test byte ptr [rdi + 4], 0x80", "test byte ptr [rdi + 4], 0x80"),
+        ("test word ptr [r12], 0x1234", "test word ptr [r12], 0x1234"),
+        ("test dword ptr [r13 + 8], 0x12345678", "test dword ptr [r13 + 8], 0x12345678"),
+        ("test qword ptr [rdi + rcx*8], 0x7fff", "test qword ptr [rdi + rcx*8], 0x7fff"),
+        ("imul r12, [r13 + r14*8 + 16], 7", "imul r12, qword ptr [r13 + r14*8 + 16], 7"),
+        ("imul rax, [rdi], 1000", "imul rax, qword ptr [rdi], 1000"),
+        ("shl qword ptr [rdi], 1", "shl qword ptr [rdi], 1"),
+        ("shr dword ptr [rdi + 8], 5", "shr dword ptr [rdi + 8], 5"),
+        ("sar byte ptr [r12], 2", "sar byte ptr [r12], 2"),
+        ("rol qword ptr [r13], cl", "rol qword ptr [r13], cl"),
+        ("lock xadd [rdi], rax", "lock xadd qword ptr [rdi], rax"),
+        ("lock cmpxchg [rdi + 8], rcx", "lock cmpxchg qword ptr [rdi + 8], rcx"),
+        ("lock add qword ptr [rdi], 1", "lock add qword ptr [rdi], 1"),
+    ];
+    for (asma_line, clang_line) in cases {
+        let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n    {asma_line}\n}}\n");
+        let module = parse_module(&src).unwrap_or_else(|e| panic!("parse '{asma_line}': {e}"));
+        let assembled = assemble_module(&module).unwrap_or_else(|e| panic!("asm '{asma_line}': {e}"));
+        let got = &assembled.sections[0].bytes;
+        let expected = clang_assemble_x86(clang_line);
+        assert_eq!(got, &expected, "byte mismatch on '{asma_line}': asma={got:02x?}, clang={expected:02x?}");
+    }
+}
+
+#[test]
+fn disassembles_and_reassembles_real_clang_o2_x86_64_object() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let c_path = dir.path().join("real.c");
+    let obj_path = dir.path().join("real.o");
+    std::fs::write(
+        &c_path,
+        r#"
+typedef long i64;
+typedef unsigned long u64;
+i64 fib(i64 n) { i64 a = 0, b = 1; for (i64 i = 0; i < n; i++) { i64 t = a + b; a = b; b = t; } return a; }
+u64 gcd(u64 a, u64 b) { while (b) { u64 t = a % b; a = b; b = t; } return a; }
+i64 sum_arr(const i64 *p, i64 n) { i64 s = 0; for (i64 i = 0; i < n; i++) s += p[i]; return s; }
+u64 bitmix(u64 x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; return x; }
+"#,
+    )
+    .unwrap();
+    let st = Command::new("clang")
+        .args([
+            "-O2",
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+            "-c",
+            c_path.to_str().unwrap(),
+            "-o",
+            obj_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("clang");
+    assert!(st.status.success(), "clang failed: {}", String::from_utf8_lossy(&st.stderr));
+
+    let raw = std::fs::read(&obj_path).unwrap();
+    let module = asma::object::disassemble_object(&raw, None)
+        .expect("disassemble real clang -O2 x86_64 object");
+    assert!(module.functions().count() >= 4, "expected 4 functions");
+    let text = asma::syntax::format_module(&module);
+    let reparsed = parse_module(&text).expect("reparse formatted clang disassembly");
+    let reassembled = assemble_module(&reparsed).expect("reassemble formatted clang disassembly");
+    assert!(!reassembled.sections[0].bytes.is_empty());
+}
+
+#[test]
+fn aarch64_round2_movi_fmadd_shifted_logical_and_fp_postindex_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("a64_r2.o");
+    let out = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", obj_c.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(
+                    b".text\n  movi d0, #0\n  ldr d1, [x0], #8\n  str d2, [x1, #-8]!\n  fmadd d0, d1, d2, d0\n  fmsub s3, s4, s5, s6\n  eor x8, x0, x0, lsr #33\n  and x9, x1, x2, lsl #4\n",
+                )
+                .unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = r#"
+.arch aarch64
+.abi naked
+fn t() {
+    movi d0, #0
+    ldr d1, [x0], #8
+    str d2, [x1, #-8]!
+    fmadd d0, d1, d2, d0
+    fmsub s3, s4, s5, s6
+    eor x8, x0, x0, lsr #33
+    and x9, x1, x2, lsl #4
+}
+"#;
+    let got = assemble_module(&parse_module(src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "aarch64 round2 instruction mismatch vs clang");
+    let decoded = aarch64::disassemble_bytes(&got).expect("decode aarch64 round2");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch aarch64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "aarch64 round2 roundtrip mismatch:\n{re_src}");
+}
