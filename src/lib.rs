@@ -11,7 +11,8 @@ pub mod target;
 
 use crate::diag::AsmaError;
 use crate::ir::{
-    AssembledModule, AssembledSection, DataItem, DefinedSymbol, Module, SectionKind,
+    AssembledModule, AssembledSection, DataItem, DefinedSymbol, FunctionUnwind, Module,
+    SectionKind,
 };
 use crate::target::TargetSpec;
 
@@ -27,6 +28,7 @@ pub fn assemble_module(module: &Module) -> Result<AssembledModule, AsmaError> {
         let mut bytes = Vec::new();
         let mut symbols = Vec::new();
         let mut relocations = Vec::new();
+        let mut unwinds = Vec::new();
 
         for item in &sec.data {
             emit_data_item(item, &mut bytes, &mut symbols, sec.kind == SectionKind::Text);
@@ -51,6 +53,13 @@ pub fn assemble_module(module: &Module) -> Result<AssembledModule, AsmaError> {
                 export: asm_fn.export,
                 is_function: true,
             });
+            if func_size > 0 {
+                unwinds.push(FunctionUnwind {
+                    func_offset,
+                    func_size,
+                    ops: asm_fn.cfi_ops,
+                });
+            }
             for mut rel in asm_fn.relocations {
                 rel.offset += func_offset;
                 relocations.push(rel);
@@ -64,6 +73,7 @@ pub fn assemble_module(module: &Module) -> Result<AssembledModule, AsmaError> {
             bytes,
             symbols,
             relocations,
+            unwinds,
         });
     }
 

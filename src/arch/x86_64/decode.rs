@@ -98,7 +98,27 @@ fn decode_one(buf: &[u8], base_off: usize) -> Result<(Instruction, usize), AsmaE
             0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x67 => {
                 i += 1;
             }
-            0x40..=0x4f => {
+            0x3a => {
+            let op3 = read_u8(buf, &mut i, base_off)?;
+            if op3 == 0x44 && p.op_size_66 {
+                let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+                let imm = read_u8(buf, &mut i, base_off)? as i64;
+                return Ok((
+                    Instruction::new(
+                        Arch::X86_64,
+                        "pclmulqdq",
+                        vec![Operand::Reg(xmm(reg_id)), rm_op, Operand::Imm(imm)],
+                    ),
+                    i,
+                ));
+            }
+            return Err(AsmaError::single(AsmaDiag::error(
+                "M1021",
+                format!("unknown 0x0f 0x3a 0x{op3:02x} at offset 0x{base_off:x}"),
+                None,
+            )));
+        }
+        0x40..=0x4f => {
                 p.rex = Some(buf[i]);
                 i += 1;
             }
@@ -547,10 +567,11 @@ fn decode_0f(
                     let dst = Operand::Reg(make_gpr(reg_id, dst_w, p.rex.is_some()));
                     return Ok((Instruction::new(Arch::X86_64, "crc32", vec![dst, rm_op]), i));
                 }
-                0x00 if p.op_size_66 => {
+                0x00 | 0x04 if p.op_size_66 => {
+                    let mnem = if op3 == 0x00 { "pshufb" } else { "pmaddubsw" };
                     let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
                     return Ok((
-                        Instruction::new(Arch::X86_64, "pshufb", vec![Operand::Reg(xmm(reg_id)), rm_op]),
+                        Instruction::new(Arch::X86_64, mnem, vec![Operand::Reg(xmm(reg_id)), rm_op]),
                         i,
                     ));
                 }
@@ -575,6 +596,26 @@ fn decode_0f(
                     )));
                 }
             }
+        }
+        0x3a => {
+            let op3 = read_u8(buf, &mut i, base_off)?;
+            if op3 == 0x44 && p.op_size_66 {
+                let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
+                let imm = read_u8(buf, &mut i, base_off)? as i64;
+                return Ok((
+                    Instruction::new(
+                        Arch::X86_64,
+                        "pclmulqdq",
+                        vec![Operand::Reg(xmm(reg_id)), rm_op, Operand::Imm(imm)],
+                    ),
+                    i,
+                ));
+            }
+            return Err(AsmaError::single(AsmaDiag::error(
+                "M1021",
+                format!("unknown 0x0f 0x3a 0x{op3:02x} at offset 0x{base_off:x}"),
+                None,
+            )));
         }
         0x40..=0x4f => {
             let cc = op2 & 0xf;
@@ -834,7 +875,7 @@ fn decode_0f(
         0x10 | 0x11 | 0x12 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x51 | 0x54 | 0x55 | 0x56 | 0x57
         | 0x58 | 0x59 | 0x5c | 0x5d | 0x5e | 0x5f | 0x60 | 0x61 | 0x64 | 0x67 | 0x68 | 0x69 | 0x6f
         | 0x74 | 0x75 | 0x76 | 0x7c | 0x7f | 0xd4 | 0xd5 | 0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef
-        | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe => {
+        | 0xf5 | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe => {
             let (mnem, store) = match (op2, p.rep_f3, p.repne_f2, p.op_size_66) {
                 (0x10, true, _, _) => ("movss", false),
                 (0x11, true, _, _) => ("movss", true),
@@ -898,6 +939,7 @@ fn decode_0f(
                 (0xdf, _, _, true) => ("pandn", false),
                 (0xeb, _, _, true) => ("por", false),
                 (0xef, _, _, true) => ("pxor", false),
+                (0xf5, _, _, true) => ("pmaddwd", false),
                 (0x60, _, _, true) => ("punpcklbw", false),
                 (0x61, _, _, true) => ("punpcklwd", false),
                 (0x64, _, _, true) => ("pcmpgtb", false),

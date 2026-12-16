@@ -73,6 +73,7 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
     let mut sections = Vec::new();
     for sec in file.sections() {
         let kind = sec.kind();
+        let sec_name = sec.name().unwrap_or("");
         if !matches!(
             kind,
             SectionKind::Text
@@ -80,10 +81,11 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
                 | SectionKind::ReadOnlyData
                 | SectionKind::ReadOnlyString
                 | SectionKind::UninitializedData
-        ) {
+        ) && sec_name != ".eh_frame"
+        {
             continue;
         }
-        let name = sec.name().unwrap_or("").to_string();
+        let name = sec_name.to_string();
         let data = sec.data().unwrap_or(&[]).to_vec();
         let mut relocations = Vec::new();
         for (offset, rel) in sec.relocations() {

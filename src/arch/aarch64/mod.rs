@@ -6,7 +6,8 @@ pub mod regs;
 use crate::arch::InstEffects;
 use crate::diag::AsmaError;
 use crate::ir::{
-    AssembledFunction, DataItem, Function, FunctionItem, Instruction, MemIndexMode, Operand,
+    AssembledFunction, CfiOp, DataItem, Function, FunctionItem, Instruction, MemIndexMode, Operand,
+    RegClass,
 };
 use crate::target::Arch;
 use std::collections::HashMap;
@@ -33,6 +34,8 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
 
     let mut bytes = Vec::with_capacity(pc);
     let mut relocations = Vec::new();
+    let mut cfi_ops = Vec::new();
+    let mut cfa_offset = 0u64;
     for item in &func.items {
         match item {
             FunctionItem::Label { .. } => {}
@@ -51,6 +54,7 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
                     rel.offset += cur_pc as u64;
                     relocations.push(rel);
                 }
+                record_aarch64_cfi(inst, bytes.len() as u32, &mut cfa_offset, &mut cfi_ops);
             }
         }
     }
@@ -61,6 +65,7 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
         arch: Arch::Aarch64,
         bytes,
         relocations,
+        cfi_ops,
     })
 }
 
@@ -207,6 +212,93 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         fx.reads_flags = true;
     }
     fx
+}
+
+fn is_aarch64_saved_or_lr(r: &crate::ir::Reg) -> bool {
+    r.class == RegClass::Gpr && r.width == 64 && (19..=30).contains(&r.id)
+}
+
+fn record_aarch64_cfi(
+    inst: &Instruction,
+    end_pc: u32,
+    cfa_offset: &mut u64,
+    out: &mut Vec<CfiOp>,
+) {
+    let m = inst.mnemonic.as_str();
+    match (m, inst.operands.as_slice()) {
+        ("sub", [Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(imm)])
+            if rd.is_sp && rn.is_sp && *imm > 0 =>
+        {
+            *cfa_offset += *imm as u64;
+            out.push(CfiOp::DefCfaOffset {
+                offset: end_pc,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("add", [Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(imm)])
+            if rd.is_sp && rn.is_sp && *imm > 0 =>
+        {
+            *cfa_offset = cfa_offset.saturating_sub(*imm as u64);
+            out.push(CfiOp::DefCfaOffset {
+                offset: end_pc,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("stp", [Operand::Reg(r1), Operand::Reg(r2), Operand::Mem(mem)])
+            if mem.base.as_ref().is_some_and(|b| b.is_sp) =>
+        {
+            let base_slot = if mem.index_mode == MemIndexMode::PreIndex && mem.disp < 0 {
+                *cfa_offset += (-mem.disp) as u64;
+                out.push(CfiOp::DefCfaOffset {
+                    offset: end_pc,
+                    cfa_offset: *cfa_offset,
+                });
+                -(*cfa_offset as i64)
+            } else if mem.index_mode == MemIndexMode::Offset {
+                -(*cfa_offset as i64) + mem.disp
+            } else {
+                return;
+            };
+            if is_aarch64_saved_or_lr(r1) {
+                out.push(CfiOp::RegOffset {
+                    offset: end_pc,
+                    reg: r1.id,
+                    cfa_rel: base_slot,
+                });
+            }
+            if is_aarch64_saved_or_lr(r2) {
+                out.push(CfiOp::RegOffset {
+                    offset: end_pc,
+                    reg: r2.id,
+                    cfa_rel: base_slot + 8,
+                });
+            }
+        }
+        ("ldp", [Operand::Reg(r1), Operand::Reg(r2), Operand::Mem(mem)])
+            if mem.base.as_ref().is_some_and(|b| b.is_sp) =>
+        {
+            if mem.index_mode == MemIndexMode::PostIndex && mem.disp > 0 {
+                *cfa_offset = cfa_offset.saturating_sub(mem.disp as u64);
+                out.push(CfiOp::DefCfaOffset {
+                    offset: end_pc,
+                    cfa_offset: *cfa_offset,
+                });
+            }
+            if is_aarch64_saved_or_lr(r1) {
+                out.push(CfiOp::Restore {
+                    offset: end_pc,
+                    reg: r1.id,
+                });
+            }
+            if is_aarch64_saved_or_lr(r2) {
+                out.push(CfiOp::Restore {
+                    offset: end_pc,
+                    reg: r2.id,
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 fn data_len(item: &DataItem, pc: usize) -> usize {

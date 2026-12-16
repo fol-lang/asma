@@ -1,9 +1,11 @@
 use crate::diag::AsmaError;
-use crate::ir::{AssembledModule, RelocKind, SectionKind};
+use crate::ir::{AssembledModule, FunctionUnwind, RelocKind, SectionKind};
+use crate::object::eh_frame;
 use crate::target::{Arch, ObjectFormat, TargetSpec};
 use object::write::{Object, Relocation as ObjReloc, StandardSection, Symbol, SymbolSection};
 use object::{
-    Architecture, BinaryFormat, Endianness, RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
+    Architecture, BinaryFormat, Endianness, RelocationFlags, SectionFlags, SymbolFlags, SymbolKind,
+    SymbolScope,
 };
 use std::collections::HashMap;
 
@@ -108,6 +110,64 @@ pub fn emit_object(module: &AssembledModule, target: TargetSpec) -> Result<Vec<u
                 },
             )
             .map_err(|e| AsmaError::Object(format!("failed to add relocation: {e}")))?;
+        }
+    }
+
+    if format == BinaryFormat::Elf {
+        if let Some((text_sec, text_sec_id)) = module
+            .sections
+            .iter()
+            .zip(section_ids.iter().copied())
+            .find(|(s, _)| s.kind == SectionKind::Text)
+        {
+            let unwinds: Vec<FunctionUnwind> = if !text_sec.unwinds.is_empty() {
+                text_sec.unwinds.clone()
+            } else {
+                text_sec
+                    .symbols
+                    .iter()
+                    .filter(|s| s.is_function && s.size > 0)
+                    .map(|s| FunctionUnwind {
+                        func_offset: s.offset,
+                        func_size: s.size,
+                        ops: Vec::new(),
+                    })
+                    .collect()
+            };
+            if !unwinds.is_empty() {
+                let (eh_bytes, eh_relocs) = eh_frame::build_eh_frame(target.arch, &unwinds);
+                let eh_kind = match target.arch {
+                    Arch::X86_64 => object::SectionKind::Elf(object::elf::SHT_X86_64_UNWIND),
+                    Arch::Aarch64 | Arch::Riscv64 => object::SectionKind::ReadOnlyData,
+                };
+                let eh_sec_id = obj.add_section(Vec::new(), b".eh_frame".to_vec(), eh_kind);
+                if target.arch == Arch::X86_64 {
+                    obj.section_mut(eh_sec_id).flags = SectionFlags::Elf {
+                        sh_flags: object::elf::SHF_ALLOC as u64,
+                    };
+                }
+                obj.append_section_data(eh_sec_id, &eh_bytes, 8);
+                let text_sym = obj.section_symbol(text_sec_id);
+                let r_type = match target.arch {
+                    Arch::X86_64 => object::elf::R_X86_64_PC32,
+                    Arch::Aarch64 => object::elf::R_AARCH64_PREL32,
+                    Arch::Riscv64 => object::elf::R_RISCV_32_PCREL,
+                };
+                for rel in eh_relocs {
+                    obj.add_relocation(
+                        eh_sec_id,
+                        ObjReloc {
+                            offset: rel.eh_offset,
+                            symbol: text_sym,
+                            addend: rel.text_offset,
+                            flags: RelocationFlags::Elf { r_type },
+                        },
+                    )
+                    .map_err(|e| {
+                        AsmaError::Object(format!("failed to add .eh_frame relocation: {e}"))
+                    })?;
+                }
+            }
         }
     }
 

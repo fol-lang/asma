@@ -4,7 +4,9 @@ pub mod regs;
 
 use crate::arch::InstEffects;
 use crate::diag::AsmaError;
-use crate::ir::{AssembledFunction, DataItem, Function, FunctionItem, Instruction, Operand};
+use crate::ir::{
+    AssembledFunction, CfiOp, DataItem, Function, FunctionItem, Instruction, Operand, RegClass,
+};
 use crate::target::Arch;
 use std::collections::HashMap;
 
@@ -30,6 +32,8 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
 
     let mut bytes = Vec::with_capacity(pc);
     let mut relocations = Vec::new();
+    let mut cfi_ops = Vec::new();
+    let mut cfa_offset = 0u64;
     for item in &func.items {
         match item {
             FunctionItem::Label { .. } => {}
@@ -50,6 +54,7 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
                     rel.offset += cur_pc as u64;
                     relocations.push(rel);
                 }
+                record_riscv64_cfi(inst, bytes.len() as u32, &mut cfa_offset, &mut cfi_ops);
             }
         }
     }
@@ -60,6 +65,7 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
         arch: Arch::Riscv64,
         bytes,
         relocations,
+        cfi_ops,
     })
 }
 
@@ -161,6 +167,58 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
     }
     fx
+}
+
+fn is_rv_saved_or_ra(id: u8) -> bool {
+    id == 1 || matches!(id, 8 | 9 | 18..=27)
+}
+
+fn record_riscv64_cfi(
+    inst: &Instruction,
+    end_pc: u32,
+    cfa_offset: &mut u64,
+    out: &mut Vec<CfiOp>,
+) {
+    let m = inst.mnemonic.as_str();
+    match (m, inst.operands.as_slice()) {
+        ("addi", [Operand::Reg(rd), Operand::Reg(rs1), Operand::Imm(imm)])
+            if rd.is_sp && rs1.is_sp =>
+        {
+            if *imm < 0 {
+                *cfa_offset += (-*imm) as u64;
+            } else if *imm > 0 {
+                *cfa_offset = cfa_offset.saturating_sub(*imm as u64);
+            } else {
+                return;
+            }
+            out.push(CfiOp::DefCfaOffset {
+                offset: end_pc,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("sd", [Operand::Reg(r), Operand::Mem(mem)])
+            if r.class == RegClass::Gpr
+                && is_rv_saved_or_ra(r.id)
+                && mem.base.as_ref().is_some_and(|b| b.is_sp) =>
+        {
+            out.push(CfiOp::RegOffset {
+                offset: end_pc,
+                reg: r.id,
+                cfa_rel: -(*cfa_offset as i64) + mem.disp,
+            });
+        }
+        ("ld", [Operand::Reg(r), Operand::Mem(mem)])
+            if r.class == RegClass::Gpr
+                && is_rv_saved_or_ra(r.id)
+                && mem.base.as_ref().is_some_and(|b| b.is_sp) =>
+        {
+            out.push(CfiOp::Restore {
+                offset: end_pc,
+                reg: r.id,
+            });
+        }
+        _ => {}
+    }
 }
 
 fn data_len(item: &DataItem, pc: usize) -> usize {

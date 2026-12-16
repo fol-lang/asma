@@ -445,6 +445,9 @@ pub fn encode_inst(
         "remuw" => Some((0x3b, 7, 0x01)),
         "rol" => Some((0x33, 1, 0x30)),
         "ror" => Some((0x33, 5, 0x30)),
+        "clmul" => Some((0x33, 1, 0x05)),
+        "clmulr" => Some((0x33, 2, 0x05)),
+        "clmulh" => Some((0x33, 3, 0x05)),
         _ => None,
     } {
         if let [Operand::Reg(rd), Operand::Reg(rs1), Operand::Reg(rs2)] = ops.as_slice() {
@@ -681,16 +684,18 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
         }
         return Err(err("M1011", format!("{m} expects (vd, vs2, imm5)"), span));
     }
-    if let Some((f6, swap_src)) = match m {
-        "vfadd.vv" => Some((0x00u32, false)),
-        "vfredusum.vs" => Some((0x01, false)),
-        "vfmul.vv" => Some((0x24, false)),
-        "vfmacc.vv" => Some((0x2c, true)),
+    if let Some((f6, f3, swap_src)) = match m {
+        "vfadd.vv" => Some((0x00u32, 1u32, false)),
+        "vfredusum.vs" => Some((0x01, 1, false)),
+        "vfmul.vv" => Some((0x24, 1, false)),
+        "vfmacc.vv" => Some((0x2c, 1, true)),
+        "vwmaccu.vv" => Some((0x3c, 2, true)),
+        "vwmacc.vv" => Some((0x3d, 2, true)),
         _ => None,
     } {
         if let [Operand::Reg(vd), Operand::Reg(a), Operand::Reg(b)] = ops {
             let (vs2, vs1) = if swap_src { (rn(b), rn(a)) } else { (rn(a), rn(b)) };
-            return Ok(Some((f6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (1 << 12) | (rn(vd) << 7) | 0x57));
+            return Ok(Some((f6 << 26) | (1 << 25) | (vs2 << 20) | (vs1 << 15) | (f3 << 12) | (rn(vd) << 7) | 0x57));
         }
         return Err(err("M1011", format!("{m} expects 3 vector registers"), span));
     }

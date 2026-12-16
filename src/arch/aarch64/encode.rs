@@ -649,6 +649,30 @@ pub fn encode_inst(
                 return Ok(word(base | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd)));
             }
         }
+        "crc32b" | "crc32h" | "crc32w" | "crc32x" | "crc32cb" | "crc32ch" | "crc32cw" | "crc32cx" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
+                let (sf_b, c_bit, sz) = match m {
+                    "crc32b" => (0u32, 0u32, 0u32),
+                    "crc32h" => (0, 0, 1),
+                    "crc32w" => (0, 0, 2),
+                    "crc32x" => (1, 0, 3),
+                    "crc32cb" => (0, 1, 0),
+                    "crc32ch" => (0, 1, 1),
+                    "crc32cw" => (0, 1, 2),
+                    _ => (1, 1, 3),
+                };
+                return Ok(word(
+                    (sf_b << 31)
+                        | 0x1ac0_4000
+                        | (rnum(rm) << 16)
+                        | (c_bit << 12)
+                        | (sz << 10)
+                        | (rnum(rn) << 5)
+                        | rnum(rd),
+                ));
+            }
+            return Err(err("M1011", format!("{m} expects (wd, wn, wm/xm)"), span));
+        }
         "udiv" | "sdiv" => {
             if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops.as_slice() {
                 let o1 = u32::from(m == "sdiv");
@@ -1066,6 +1090,32 @@ fn try_encode_fp(m: &str, ops: &[Operand], span: Option<Span>) -> Result<Option<
                 }
             }
             return Err(err("M1011", format!("{m} expects (vd, vn.8h, #shift)"), span));
+        }
+        "aese" | "aesd" | "aesmc" | "aesimc" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec {
+                    let base = match m {
+                        "aese" => 0x4e28_4800u32,
+                        "aesd" => 0x4e28_5800,
+                        "aesmc" => 0x4e28_6800,
+                        _ => 0x4e28_7800,
+                    };
+                    return Ok(Some(base | (rnum(rn) << 5) | rnum(rd)));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd.16b, vn.16b)"), span));
+        }
+        "sdot" | "udot" => {
+            if let [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)] = ops {
+                if rd.class == RegClass::Vec && rn.class == RegClass::Vec && rm.class == RegClass::Vec {
+                    let q = u32::from(rd.arrangement.as_deref() == Some("4s"));
+                    let u_bit = u32::from(m == "udot");
+                    return Ok(Some(
+                        (q << 30) | (u_bit << 29) | 0x0e80_9400 | (rnum(rm) << 16) | (rnum(rn) << 5) | rnum(rd),
+                    ));
+                }
+            }
+            return Err(err("M1011", format!("{m} expects (vd.4s/2s, vn.16b/8b, vm.16b/8b)"), span));
         }
         "umaxv" => {
             if let [Operand::Reg(rd), Operand::Reg(rn)] = ops {

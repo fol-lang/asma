@@ -363,13 +363,14 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), Operand::Cond(cc)],
         ));
     }
-    // Data-processing 2-source (udiv, sdiv, lslv, lsrv, asrv, rorv)
+    // Data-processing 2-source (udiv, sdiv, lslv, lsrv, asrv, rorv, crc32*)
     if (w & 0x5fe0_0000) == 0x1ac0_0000 {
         let is64 = (w >> 31) != 0;
-        let rm = gpr((w >> 16) & 31, is64);
         let op2 = (w >> 10) & 0x3f;
-        let rn = gpr((w >> 5) & 31, is64);
-        let rd = gpr(w & 31, is64);
+        let is_crc = (0x10..=0x17).contains(&op2);
+        let rm = gpr((w >> 16) & 31, is64);
+        let rn = gpr((w >> 5) & 31, if is_crc { false } else { is64 });
+        let rd = gpr(w & 31, if is_crc { false } else { is64 });
         let mnem = match op2 {
             0x2 => "udiv",
             0x3 => "sdiv",
@@ -377,6 +378,14 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             0x9 => "lsr",
             0xa => "asr",
             0xb => "ror",
+            0x10 => "crc32b",
+            0x11 => "crc32h",
+            0x12 => "crc32w",
+            0x13 => "crc32x",
+            0x14 => "crc32cb",
+            0x15 => "crc32ch",
+            0x16 => "crc32cw",
+            0x17 => "crc32cx",
             _ => {
                 return Err(AsmaError::single(AsmaDiag::error(
                     "M1021",
@@ -651,6 +660,36 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 vec![Operand::Reg(rs), Operand::Reg(rt), mem],
             ));
         }
+    }
+    // ARMv8 AES (aese, aesd, aesmc, aesimc) & ARMv8.2 DotProd (sdot, udot)
+    if let Some(mnem) = match w & 0xffff_fc00 {
+        0x4e28_4800 => Some("aese"),
+        0x4e28_5800 => Some("aesd"),
+        0x4e28_6800 => Some("aesmc"),
+        0x4e28_7800 => Some("aesimc"),
+        _ => None,
+    } {
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("16b"));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some("16b"));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(rd), Operand::Reg(rn)],
+        ));
+    }
+    if (w & 0x9fe0_fc00) == 0x0e80_9400 {
+        let q = (w >> 30) & 1 != 0;
+        let is_u = (w >> 29) & 1 != 0;
+        let dst_arr = if q { "4s" } else { "2s" };
+        let src_arr = if q { "16b" } else { "8b" };
+        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(src_arr));
+        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
+        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(dst_arr));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            if is_u { "udot" } else { "sdot" },
+            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+        ));
     }
     // NEON CNT / ADDV (8b / 16b)
     if (w & 0xbfff_fc00) == 0x0e20_5800 {

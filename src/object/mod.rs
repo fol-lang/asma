@@ -1,3 +1,4 @@
+pub mod eh_frame;
 pub mod emit;
 pub mod read;
 

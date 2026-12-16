@@ -1126,3 +1126,168 @@ fn riscv64_rvv_byte_word_simd_matches_clang() {
     let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
     assert_eq!(re_got, got, "riscv64 RVV byte/word SIMD roundtrip mismatch:\n{re_src}");
 }
+
+#[test]
+fn x86_64_crypto_ml_shuffle_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let intel = "\
+pmaddubsw xmm0, xmm1\n\
+pmaddubsw xmm8, [rdi + 16]\n\
+pmaddwd xmm2, xmm3\n\
+pmaddwd xmm9, [rsi]\n\
+pclmulqdq xmm0, xmm1, 0x00\n\
+pclmulqdq xmm10, [rdi + 32], 0x11\n\
+vpmaddubsw ymm0, ymm1, ymm2\n\
+vpmaddubsw ymm8, ymm9, [rdi + 32]\n\
+vpmaddubsw xmm3, xmm4, xmm5\n\
+vpmaddwd ymm0, ymm1, ymm2\n\
+vpmaddwd ymm10, ymm11, [rsi]\n\
+vpmaddwd xmm6, xmm7, xmm0\n\
+vpermq ymm0, ymm1, 0x4e\n\
+vpermq ymm9, [rdi + 32], 0xb1\n\
+vperm2i128 ymm0, ymm1, ymm2, 0x20\n\
+vperm2i128 ymm8, ymm9, [rsi], 0x31\n\
+vpclmulqdq xmm0, xmm1, xmm2, 0x01\n\
+vpclmulqdq xmm10, xmm11, [rdi], 0x10\n";
+    let expected = clang_assemble_x86(intel);
+    let src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{intel}}}\n");
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "x86_64 crypto/ML/shuffle mismatch vs clang");
+
+    let decoded = x86_64::disassemble_bytes(&got).expect("decode x86_64 crypto/ML/shuffle");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch x86_64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "x86_64 crypto/ML/shuffle roundtrip mismatch:\n{re_src}");
+}
+
+#[test]
+fn aarch64_crc_aes_dotprod_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("a64_crypto_dp.o");
+    let gas_src = concat!(
+        ".text\n",
+        "  crc32b w0, w1, w2\n",
+        "  crc32h w3, w4, w5\n",
+        "  crc32w w6, w7, w8\n",
+        "  crc32x w9, w10, x11\n",
+        "  crc32cb w0, w1, w2\n",
+        "  crc32ch w3, w4, w5\n",
+        "  crc32cw w6, w7, w8\n",
+        "  crc32cx w9, w10, x11\n",
+        "  aese v0.16b, v1.16b\n",
+        "  aesd v2.16b, v3.16b\n",
+        "  aesmc v4.16b, v5.16b\n",
+        "  aesimc v6.16b, v7.16b\n",
+        "  sdot v0.4s, v1.16b, v2.16b\n",
+        "  sdot v3.2s, v4.8b, v5.8b\n",
+        "  udot v6.4s, v7.16b, v8.16b\n",
+        "  udot v9.2s, v10.8b, v11.8b\n",
+    );
+    let out = Command::new("clang")
+        .args([
+            "-target",
+            "aarch64-unknown-linux-gnu",
+            "-march=armv8.2-a+crc+crypto+dotprod",
+            "-c",
+            "-x",
+            "assembler",
+            "-",
+            "-o",
+            obj_c.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(gas_src.as_bytes()).unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = format!(".arch aarch64\n.abi naked\nfn t() {{\n{}}}\n", &gas_src[6..]);
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "aarch64 crc/aes/dotprod mismatch vs clang");
+    let decoded = aarch64::disassemble_bytes(&got).expect("decode aarch64 crc/aes/dotprod");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch aarch64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "aarch64 crc/aes/dotprod roundtrip mismatch:\n{re_src}");
+}
+
+#[test]
+fn riscv64_zbc_clmul_and_rvv_vwmacc_match_clang() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let obj_c = dir.path().join("rv64_zbc_vwmacc.o");
+    let gas_src = concat!(
+        ".text\n",
+        "  clmul a0, a1, a2\n",
+        "  clmulr a3, a4, a5\n",
+        "  clmulh a6, a7, t0\n",
+        "  vwmaccu.vv v8, v1, v2\n",
+        "  vwmacc.vv v10, v3, v4\n",
+    );
+    let out = Command::new("clang")
+        .args([
+            "-target",
+            "riscv64-unknown-linux-gnu",
+            "-march=rv64gcv_zbc",
+            "-c",
+            "-x",
+            "assembler",
+            "-",
+            "-o",
+            obj_c.to_str().unwrap(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(gas_src.as_bytes()).unwrap();
+            c.wait_with_output()
+        })
+        .unwrap();
+    if !out.status.success() {
+        return;
+    }
+    let raw = std::fs::read(&obj_c).unwrap();
+    let expected = asma::object::read_object(&raw)
+        .unwrap()
+        .sections
+        .into_iter()
+        .find(|s| s.is_text)
+        .unwrap()
+        .data;
+
+    let src = format!(".arch riscv64\n.abi naked\nfn t() {{\n{}}}\n", &gas_src[6..]);
+    let got = assemble_module(&parse_module(&src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(got, expected, "riscv64 Zbc/vwmacc mismatch vs clang");
+    let decoded = asma::arch::riscv64::disassemble_bytes(&got).expect("decode riscv64 Zbc/vwmacc");
+    let re_lines: Vec<String> = decoded.iter().map(asma::syntax::format_instruction).collect();
+    let re_src = format!(".arch riscv64\n.abi naked\nfn t() {{\n{}\n}}\n", re_lines.join("\n"));
+    let re_got = assemble_module(&parse_module(&re_src).unwrap()).unwrap().sections[0].bytes.clone();
+    assert_eq!(re_got, got, "riscv64 Zbc/vwmacc roundtrip mismatch:\n{re_src}");
+}

@@ -5,7 +5,9 @@ pub mod vex;
 
 use crate::arch::InstEffects;
 use crate::diag::{AsmaDiag, AsmaError};
-use crate::ir::{AssembledFunction, DataItem, Function, FunctionItem, Instruction, Operand};
+use crate::ir::{
+    AssembledFunction, CfiOp, DataItem, Function, FunctionItem, Instruction, Operand, RegClass,
+};
 use crate::target::Arch;
 use std::collections::{HashMap, HashSet};
 
@@ -89,9 +91,12 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
             continue;
         }
 
-        // Emit final bytes + patch branch fixups + relocate external symbols
+        // Emit final bytes + patch branch fixups + relocate external symbols + record CFI
         let mut bytes = Vec::with_capacity(pc);
         let mut relocations = Vec::new();
+        let mut cfi_ops = Vec::new();
+        let mut cfa_offset = 8u64;
+        let mut fp_active = false;
         for (idx, item) in func.items.iter().enumerate() {
             match item {
                 FunctionItem::Label { .. } => {}
@@ -127,6 +132,13 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
                         relocations.push(rel);
                     }
                     bytes.extend_from_slice(&enc.bytes);
+                    record_x86_cfi(
+                        inst,
+                        next_pc as u32,
+                        &mut cfa_offset,
+                        &mut fp_active,
+                        &mut cfi_ops,
+                    );
                 }
             }
         }
@@ -137,6 +149,7 @@ pub fn assemble_function(func: &Function) -> Result<AssembledFunction, AsmaError
             arch: Arch::X86_64,
             bytes,
             relocations,
+            cfi_ops,
         });
     }
 }
@@ -357,6 +370,125 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         fx.reads_flags = true;
     }
     fx
+}
+
+fn x86_dwarf_reg(id: u8) -> u8 {
+    match id {
+        0 => 0,
+        1 => 2,
+        2 => 1,
+        3 => 3,
+        4 => 7,
+        5 => 6,
+        6 => 4,
+        7 => 5,
+        _ => id,
+    }
+}
+
+fn is_x86_saved_gpr(id: u8) -> bool {
+    matches!(id, 3 | 5 | 6 | 7 | 12 | 13 | 14 | 15)
+}
+
+fn record_x86_cfi(
+    inst: &Instruction,
+    end_pc: u32,
+    cfa_offset: &mut u64,
+    fp_active: &mut bool,
+    out: &mut Vec<CfiOp>,
+) {
+    let m = inst.mnemonic.as_str();
+    match (m, inst.operands.as_slice()) {
+        ("push", [Operand::Reg(r)]) if r.class == RegClass::Gpr && r.width == 64 => {
+            if !*fp_active {
+                *cfa_offset += 8;
+                out.push(CfiOp::DefCfaOffset {
+                    offset: end_pc,
+                    cfa_offset: *cfa_offset,
+                });
+                if is_x86_saved_gpr(r.id) {
+                    out.push(CfiOp::RegOffset {
+                        offset: end_pc,
+                        reg: x86_dwarf_reg(r.id),
+                        cfa_rel: -(*cfa_offset as i64),
+                    });
+                }
+            }
+        }
+        ("mov", [Operand::Reg(dst), Operand::Reg(src)])
+            if dst.class == RegClass::Gpr
+                && dst.width == 64
+                && dst.id == 5
+                && src.class == RegClass::Gpr
+                && src.width == 64
+                && src.is_sp
+                && !*fp_active =>
+        {
+            *fp_active = true;
+            out.push(CfiOp::DefCfa {
+                offset: end_pc,
+                reg: 6,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("sub", [Operand::Reg(r), Operand::Imm(imm)]) if r.is_sp && *imm > 0 && !*fp_active => {
+            *cfa_offset += *imm as u64;
+            out.push(CfiOp::DefCfaOffset {
+                offset: end_pc,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("add", [Operand::Reg(r), Operand::Imm(imm)])
+            if r.is_sp && *imm > 0 && !*fp_active && *cfa_offset >= 8 + *imm as u64 =>
+        {
+            *cfa_offset -= *imm as u64;
+            out.push(CfiOp::DefCfaOffset {
+                offset: end_pc,
+                cfa_offset: *cfa_offset,
+            });
+        }
+        ("pop", [Operand::Reg(r)]) if r.class == RegClass::Gpr && r.width == 64 => {
+            if *fp_active && r.id == 5 {
+                *fp_active = false;
+                *cfa_offset = 8;
+                out.push(CfiOp::DefCfa {
+                    offset: end_pc,
+                    reg: 7,
+                    cfa_offset: 8,
+                });
+                out.push(CfiOp::Restore {
+                    offset: end_pc,
+                    reg: 6,
+                });
+            } else if !*fp_active && *cfa_offset >= 16 {
+                *cfa_offset -= 8;
+                out.push(CfiOp::DefCfaOffset {
+                    offset: end_pc,
+                    cfa_offset: *cfa_offset,
+                });
+                if is_x86_saved_gpr(r.id) {
+                    out.push(CfiOp::Restore {
+                        offset: end_pc,
+                        reg: x86_dwarf_reg(r.id),
+                    });
+                }
+            }
+        }
+        ("leave", []) if *fp_active => {
+            *fp_active = false;
+            *cfa_offset = 8;
+            out.push(CfiOp::DefCfa {
+                offset: end_pc,
+                reg: 7,
+                cfa_offset: 8,
+            });
+            out.push(CfiOp::Restore {
+                offset: end_pc,
+                reg: 6,
+            });
+        }
+        _ => {}
+    }
 }
 
 fn data_len(item: &DataItem, pc: usize) -> usize {

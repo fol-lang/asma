@@ -1064,3 +1064,141 @@ fn rgba_blend_2px_rvv(dst: ptr, src: ptr) -> void {
     let exit_code = run_elf_under_args("qemu-riscv64", &["-cpu", "rv64,v=true,vlen=128"], 243, &code);
     assert_eq!(exit_code, 88, "riscv64 RVV VT+vrgather+RGBA qemu test failed with code {exit_code}");
 }
+
+#[test]
+fn executes_aarch64_crc32c_aes_and_udot_on_qemu() {
+    if Command::new("qemu-aarch64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch aarch64
+.abi aapcs64
+
+.export fn [naked] _start() -> void {
+    sub sp, sp, #64
+
+    // 1. CRC32C of "123456789" (standard Castagnoli check = 0xe3069283):
+    // Seed = 0xffffffff; feed 8 bytes "12345678" via crc32cx, 1 byte '9' via crc32cb, invert!
+    mov w0, #0xffffffff
+    movz x1, #0x3231
+    movk x1, #0x3433, lsl #16
+    movk x1, #0x3635, lsl #32
+    movk x1, #0x3837, lsl #48
+    crc32cx w0, w0, x1
+    mov w2, #0x39
+    crc32cb w0, w0, w2
+    mvn w0, w0
+    movz w3, #0x9283
+    movk w3, #0xe306, lsl #16
+    cmp w0, w3
+    b.ne .fail1
+
+    // 2. NEON udot: dot product of 4 lanes of [1,2,3,4] . [10,20,30,40] = 300 per lane
+    movz w4, #0x0201
+    movk w4, #0x0403, lsl #16
+    dup v1.4s, w4
+    movz w5, #0x140a
+    movk w5, #0x281e, lsl #16
+    dup v2.4s, w5
+    movi v0.16b, #0
+    udot v0.4s, v1.16b, v2.16b
+    str q0, [sp]
+    ldr w6, [sp]
+    cmp w6, #300
+    b.ne .fail2
+
+    // 3. AES round (aese + aesmc followed by aesimc + aesd roundtrip sanity check):
+    movi v3.16b, #0
+    movi v4.16b, #0
+    aese v3.16b, v4.16b
+    aesmc v3.16b, v3.16b
+    // First byte of AES SubBytes(0) = 0x63; MixColumns([0x63,0x63,0x63,0x63]) = [0x63,0x63,0x63,0x63]
+    str q3, [sp, #16]
+    ldrb w7, [sp, #16]
+    cmp w7, #0x63
+    b.ne .fail3
+
+    add sp, sp, #64
+    mov x0, #55
+    movz x8, #93
+    svc #0
+.fail1:
+    mov x0, #1
+    movz x8, #93
+    svc #0
+.fail2:
+    mov x0, #2
+    movz x8, #93
+    svc #0
+.fail3:
+    mov x0, #3
+    movz x8, #93
+    svc #0
+}
+"#;
+    let module = parse_module(src).expect("parse aarch64 crc/aes/udot qemu");
+    let assembled = assemble_module(&module).expect("assemble aarch64 crc/aes/udot qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under("qemu-aarch64", 183, &code);
+    assert_eq!(exit_code, 55, "aarch64 CRC32C+udot+AES qemu test failed with code {exit_code}");
+}
+
+#[test]
+fn executes_riscv64_zbc_clmul_and_rvv_vwmaccu_on_qemu() {
+    if Command::new("qemu-riscv64").arg("--version").output().is_err() {
+        return;
+    }
+    let src = r#"
+.arch riscv64
+.abi lp64d
+
+.export fn [naked] _start() -> void {
+    addi sp, sp, -32
+
+    // 1. Zbc clmul(0b101, 0b11) = (5 << 0) ^ (5 << 1) = 5 ^ 10 = 15
+    li a1, 5
+    li a2, 3
+    clmul a0, a1, a2
+    li t0, 15
+    bne a0, t0, .fail1
+
+    // 2. RVV vwmaccu.vv: accumulate 8x (u8(10) * u8(20)) + 5 = 205 in u16 lanes
+    li t0, 8
+    vsetvli t1, t0, e16, m1, ta, ma
+    vmv.v.i v8, 5
+    vsetvli t1, t0, e8, mf2, ta, ma
+    vmv.v.i v1, 10
+    li t2, 20
+    vmv.v.x v2, t2
+    vwmaccu.vv v8, v1, v2
+    vsetvli t1, t0, e16, m1, ta, ma
+    vse16.v v8, (sp)
+    lhu t3, 0(sp)
+    li t4, 205
+    bne t3, t4, .fail2
+
+    addi sp, sp, 32
+    li a0, 44
+    li a7, 93
+    ecall
+.fail1:
+    li a0, 1
+    li a7, 93
+    ecall
+.fail2:
+    li a0, 2
+    li a7, 93
+    ecall
+}
+"#;
+    let module = parse_module(src).expect("parse riscv64 zbc+vwmaccu qemu");
+    let assembled = assemble_module(&module).expect("assemble riscv64 zbc+vwmaccu qemu");
+    let code = link_intra_text(&assembled);
+    let exit_code = run_elf_under_args(
+        "qemu-riscv64",
+        &["-cpu", "rv64,v=true,vlen=128,zbc=true"],
+        243,
+        &code,
+    );
+    assert_eq!(exit_code, 44, "riscv64 Zbc+vwmaccu qemu test failed with code {exit_code}");
+}

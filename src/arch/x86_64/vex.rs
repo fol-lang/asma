@@ -192,7 +192,7 @@ pub(super) fn try_encode_vex(
         return Err(err("M1011", format!("{m} expects (vec, vec, imm8)"), span));
     }
 
-    // vpshufd dst, src/mem, imm8
+    // vpshufd / vpermq (2-op + imm8)
     if m == "vpshufd" {
         if let [Operand::Reg(dst), src, Operand::Imm(imm)] = ops {
             if dst.class == RegClass::Vec {
@@ -203,6 +203,38 @@ pub(super) fn try_encode_vex(
             }
         }
         return Err(err("M1011", "vpshufd expects (vec, vec/mem, imm8)", span));
+    }
+    if m == "vpermq" {
+        if let [Operand::Reg(dst), src, Operand::Imm(imm)] = ops {
+            if dst.class == RegClass::Vec && dst.width == 256 {
+                return Ok(Some(emit_vex_rm(
+                    out, 3, 1, true, true, 0x00, dst.id, 0, src, Some(*imm as u8), span,
+                )?));
+            }
+        }
+        return Err(err("M1011", "vpermq expects (ymm, ymm/mem, imm8)", span));
+    }
+    // vperm2i128 / vpclmulqdq (3-op + imm8, map 3, pp 1)
+    if m == "vperm2i128" {
+        if let [Operand::Reg(dst), Operand::Reg(src1), src2, Operand::Imm(imm)] = ops {
+            if dst.class == RegClass::Vec && dst.width == 256 && src1.width == 256 {
+                return Ok(Some(emit_vex_rm(
+                    out, 3, 1, true, false, 0x46, dst.id, src1.id, src2, Some(*imm as u8), span,
+                )?));
+            }
+        }
+        return Err(err("M1011", "vperm2i128 expects (ymm, ymm, ymm/mem, imm8)", span));
+    }
+    if m == "vpclmulqdq" {
+        if let [Operand::Reg(dst), Operand::Reg(src1), src2, Operand::Imm(imm)] = ops {
+            if dst.class == RegClass::Vec && src1.class == RegClass::Vec && dst.width == src1.width {
+                let l = dst.width == 256;
+                return Ok(Some(emit_vex_rm(
+                    out, 3, 1, l, false, 0x44, dst.id, src1.id, src2, Some(*imm as u8), span,
+                )?));
+            }
+        }
+        return Err(err("M1011", "vpclmulqdq expects (vec, vec, vec/mem, imm8)", span));
     }
 
     // vextractf128 xmm/m128, ymm, imm8
@@ -280,6 +312,7 @@ pub(super) fn try_encode_vex(
         "vpunpckhwd" => Some((1, 0x69)),
         "vpackuswb" => Some((1, 0x67)),
         "vpmullw" => Some((1, 0xd5)),
+        "vpmaddwd" => Some((1, 0xf5)),
         "vpminub" => Some((1, 0xda)),
         "vpmaxub" => Some((1, 0xde)),
         _ => None,
@@ -290,7 +323,7 @@ pub(super) fn try_encode_vex(
                 let commutative = matches!(
                     op,
                     0x54 | 0x56 | 0x57 | 0x58 | 0x59 | 0x74 | 0x75 | 0x76 | 0xd4 | 0xd5 | 0xda
-                        | 0xdb | 0xde | 0xeb | 0xef | 0xfc | 0xfd | 0xfe
+                        | 0xdb | 0xde | 0xeb | 0xef | 0xf5 | 0xfc | 0xfd | 0xfe
                 );
                 if commutative {
                     if let Operand::Reg(r2) = src2 {
@@ -336,9 +369,10 @@ pub(super) fn try_encode_vex(
         return Err(err("M1011", format!("{m} expects (vec, vec, vec/mem)"), span));
     }
 
-    // 3-operand AVX2 map-2 (vpshufb, VAES) (VEX.128/256.66.0F38.WIG)
+    // 3-operand AVX2 map-2 (vpshufb, vpmaddubsw, VAES) (VEX.128/256.66.0F38.WIG)
     if let Some(op) = match m {
         "vpshufb" => Some(0x00u8),
+        "vpmaddubsw" => Some(0x04),
         "vaesenc" => Some(0xdc),
         "vaesenclast" => Some(0xdd),
         "vaesdec" => Some(0xde),
@@ -574,6 +608,37 @@ pub(super) fn decode_vex(
                 i,
             ))
         }
+        // vpermq / vperm2i128 / vpclmulqdq (map 3, pp 1)
+        (3, 1, 0x00) if l && w => {
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 256, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            Ok((
+                Instruction::new(
+                    Arch::X86_64,
+                    "vpermq",
+                    vec![Operand::Reg(ymm(reg_id)), rm_op, Operand::Imm(imm)],
+                ),
+                i,
+            ))
+        }
+        (3, 1, 0x44 | 0x46) => {
+            let mnem = if op == 0x44 { "vpclmulqdq" } else { "vperm2i128" };
+            let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, vwidth, true, base_off)?;
+            let imm = read_u8(buf, &mut i, base_off)? as i64;
+            Ok((
+                Instruction::new(
+                    Arch::X86_64,
+                    mnem,
+                    vec![
+                        Operand::Reg(vec_reg(reg_id, l)),
+                        Operand::Reg(vec_reg(vvvv, l)),
+                        rm_op,
+                        Operand::Imm(imm),
+                    ],
+                ),
+                i,
+            ))
+        }
         // vextractf128 / vinsertf128
         (3, 1, 0x19) => {
             let (reg_id, rm_op) = decode_modrm(buf, &mut i, p, 128, true, base_off)?;
@@ -607,7 +672,7 @@ pub(super) fn decode_vex(
         // 3-op map-1 AVX/AVX2
         (1, _, 0x14 | 0x15 | 0x54 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5c | 0x5e | 0x60 | 0x61 | 0x64
             | 0x67 | 0x68 | 0x69 | 0x74 | 0x75 | 0x76 | 0x7c | 0xd4 | 0xd5 | 0xda | 0xdb | 0xde
-            | 0xdf | 0xeb | 0xef | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe) => {
+            | 0xdf | 0xeb | 0xef | 0xf5 | 0xf8 | 0xf9 | 0xfa | 0xfb | 0xfc | 0xfd | 0xfe) => {
             let mnem = match (pp, op) {
                 (0, 0x14) => "vunpcklps",
                 (1, 0x14) => "vunpcklpd",
@@ -653,6 +718,7 @@ pub(super) fn decode_vex(
                 (1, 0xdf) => "vpandn",
                 (1, 0xeb) => "vpor",
                 (1, 0xef) => "vpxor",
+                (1, 0xf5) => "vpmaddwd",
                 (1, 0xf8) => "vpsubb",
                 (1, 0xf9) => "vpsubw",
                 (1, 0xfa) => "vpsubd",
@@ -678,10 +744,11 @@ pub(super) fn decode_vex(
                 i,
             ))
         }
-        // FMA3, vpshufb, & VAES (map 2, pp 1)
-        (2, 1, 0x00 | 0x98 | 0xa8 | 0xb8 | 0xb9 | 0xba | 0xbc | 0xdc | 0xdd | 0xde | 0xdf) => {
+        // FMA3, vpshufb, vpmaddubsw, & VAES (map 2, pp 1)
+        (2, 1, 0x00 | 0x04 | 0x98 | 0xa8 | 0xb8 | 0xb9 | 0xba | 0xbc | 0xdc | 0xdd | 0xde | 0xdf) => {
             let mnem = match (op, w) {
                 (0x00, _) => "vpshufb",
+                (0x04, _) => "vpmaddubsw",
                 (0x98, false) => "vfmadd132ps",
                 (0x98, true) => "vfmadd132pd",
                 (0xa8, false) => "vfmadd213ps",

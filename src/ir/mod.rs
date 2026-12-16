@@ -163,12 +163,31 @@ impl Module {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CfiOp {
+    DefCfaOffset { offset: u32, cfa_offset: u64 },
+    DefCfa { offset: u32, reg: u8, cfa_offset: u64 },
+    RegOffset { offset: u32, reg: u8, cfa_rel: i64 },
+    Restore { offset: u32, reg: u8 },
+    RememberState { offset: u32 },
+    RestoreState { offset: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionUnwind {
+    pub func_offset: u64,
+    pub func_size: u64,
+    pub ops: Vec<CfiOp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssembledFunction {
     pub name: String,
     pub export: bool,
     pub arch: Arch,
     pub bytes: Vec<u8>,
     pub relocations: Vec<Relocation>,
+    #[serde(default)]
+    pub cfi_ops: Vec<CfiOp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +198,8 @@ pub struct AssembledSection {
     pub bytes: Vec<u8>,
     pub symbols: Vec<DefinedSymbol>,
     pub relocations: Vec<Relocation>,
+    #[serde(default)]
+    pub unwinds: Vec<FunctionUnwind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

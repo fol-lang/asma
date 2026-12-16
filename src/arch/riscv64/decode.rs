@@ -339,6 +339,9 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 (false, 0x01, 7) => "remu",
                 (false, 0x30, 1) => "rol",
                 (false, 0x30, 5) => "ror",
+                (false, 0x05, 1) => "clmul",
+                (false, 0x05, 2) => "clmulr",
+                (false, 0x05, 3) => "clmulh",
                 (true, 0x00, 0) => "addw",
                 (true, 0x20, 0) => "subw",
                 (true, 0x00, 1) => "sllw",
@@ -616,6 +619,10 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 }
             }
             if f3 == 2 {
+                if matches!(f6, 0x3c | 0x3d) {
+                    let mnem = if f6 == 0x3c { "vwmaccu.vv" } else { "vwmacc.vv" };
+                    return Ok(Instruction::new(Arch::Riscv64, mnem, vec![Operand::Reg(vr(rd)), Operand::Reg(vr(rs1)), Operand::Reg(vr(rs2))]));
+                }
                 if let Some(mnem) = match f6 {
                     0x18 => Some("vmandn.mm"),
                     0x19 => Some("vmand.mm"),

@@ -1332,6 +1332,7 @@ fn try_encode_sse(
         "punpckhwd" => Some((Some(0x66), 0x69)),
         "packuswb" => Some((Some(0x66), 0x67)),
         "pmullw" => Some((Some(0x66), 0xd5)),
+        "pmaddwd" => Some((Some(0x66), 0xf5)),
         "pminub" => Some((Some(0x66), 0xda)),
         "pmaxub" => Some((Some(0x66), 0xde)),
         "movhlps" => Some((None, 0x12)),
@@ -1668,9 +1669,10 @@ fn try_encode_sse(
         }
     }
 
-    // pshufb (SSSE3) & aesenc / aesenclast / aesdec / aesdeclast (AES-NI)
+    // pshufb / pmaddubsw (SSSE3) & aesenc / aesenclast / aesdec / aesdeclast (AES-NI)
     if let Some(op3) = match m {
         "pshufb" => Some(0x00u8),
+        "pmaddubsw" => Some(0x04),
         "aesenc" => Some(0xdc),
         "aesenclast" => Some(0xdd),
         "aesdec" => Some(0xde),
@@ -1695,6 +1697,32 @@ fn try_encode_sse(
                 return Ok(Some(done(std::mem::take(out), reloc, None)));
             }
             _ => {}
+        }
+    }
+
+    // pclmulqdq (CLMUL): 66 0F 3A 44 /r ib
+    if m == "pclmulqdq" {
+        match ops {
+            [Operand::Reg(dst), Operand::Reg(src), Operand::Imm(imm)]
+                if dst.class == RegClass::Vec && src.class == RegClass::Vec =>
+            {
+                out.push(0x66);
+                emit_rex_rm(out, false, Some(dst), Some(src), None, span)?;
+                out.extend_from_slice(&[0x0f, 0x3a, 0x44, modrm(3, dst.id, src.id), *imm as u8]);
+                return Ok(Some(done(std::mem::take(out), None, None)));
+            }
+            [Operand::Reg(dst), Operand::Mem(mem), Operand::Imm(imm)]
+                if dst.class == RegClass::Vec =>
+            {
+                out.push(0x66);
+                emit_rex_mem(out, false, Some(dst), mem, span)?;
+                out.extend_from_slice(&[0x0f, 0x3a, 0x44]);
+                let mut reloc = None;
+                emit_mem_operands(out, dst.id, mem, 1, &mut reloc, span)?;
+                out.push(*imm as u8);
+                return Ok(Some(done(std::mem::take(out), reloc, None)));
+            }
+            _ => return Err(err("M1011", "pclmulqdq expects (xmm, xmm/mem, imm8)", span)),
         }
     }
 
