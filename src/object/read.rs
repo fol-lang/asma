@@ -8,19 +8,25 @@ use super::parse::{
     Architecture, BinaryFormat, File, RelocationFlags, RelocationTarget, SectionKind, SymbolKind,
     R_RISCV_RELAX,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectRelocation {
     pub offset: u64,
     pub symbol: String,
     pub addend: i64,
-    #[serde(default)]
     pub same_section_target: Option<u64>,
 }
+crate::json_struct! {
+    ObjectRelocation {
+        offset: "offset",
+        symbol: "symbol",
+        addend: "addend",
+        same_section_target: "same_section_target" [default],
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectSymbol {
     pub name: String,
     pub section: String,
@@ -29,8 +35,18 @@ pub struct ObjectSymbol {
     pub is_function: bool,
     pub is_global: bool,
 }
+crate::json_struct! {
+    ObjectSymbol {
+        name: "name",
+        section: "section",
+        address: "address",
+        size: "size",
+        is_function: "is_function",
+        is_global: "is_global",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawSection {
     pub name: String,
     pub is_text: bool,
@@ -38,13 +54,30 @@ pub struct RawSection {
     pub data: Vec<u8>,
     pub relocations: Vec<ObjectRelocation>,
 }
+crate::json_struct! {
+    RawSection {
+        name: "name",
+        is_text: "is_text",
+        address: "address",
+        data: "data",
+        relocations: "relocations",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedObject {
     pub arch: Arch,
     pub format: ObjectFormat,
     pub sections: Vec<RawSection>,
     pub symbols: Vec<ObjectSymbol>,
+}
+crate::json_struct! {
+    DecodedObject {
+        arch: "arch",
+        format: "format",
+        sections: "sections",
+        symbols: "symbols",
+    }
 }
 
 /// Parses an ELF, Mach-O, or COFF binary into sections, symbols, and relocations.

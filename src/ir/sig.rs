@@ -1,9 +1,7 @@
 use crate::target::{Arch, CallingConv};
-use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AbiType {
     Void,
     Bool,
@@ -18,6 +16,23 @@ pub enum AbiType {
     F32,
     F64,
     Ptr,
+}
+crate::json_enum! {
+    AbiType {
+        Void: "void",
+        Bool: "bool",
+        I8: "i8",
+        I16: "i16",
+        I32: "i32",
+        I64: "i64",
+        U8: "u8",
+        U16: "u16",
+        U32: "u32",
+        U64: "u64",
+        F32: "f32",
+        F64: "f64",
+        Ptr: "ptr",
+    }
 }
 
 impl AbiType {
@@ -83,20 +98,33 @@ impl fmt::Display for AbiType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbiParam {
     pub name: String,
     pub ty: AbiType,
 }
+crate::json_struct! {
+    AbiParam {
+        name: "name",
+        ty: "ty",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbiSignature {
     pub params: Vec<AbiParam>,
     pub ret: AbiType,
     pub calling_conv: CallingConv,
 }
+crate::json_struct! {
+    AbiSignature {
+        params: "params",
+        ret: "ret",
+        calling_conv: "calling_conv",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AbiLocation {
     Reg {
         arch: Arch,
@@ -108,6 +136,12 @@ pub enum AbiLocation {
         offset: i32,
         width: u16,
     },
+}
+crate::json_enum! {
+    AbiLocation {
+        Reg: "Reg" { arch: "arch", name: "name", width: "width", is_fp: "is_fp" },
+        Stack: "Stack" { offset: "offset", width: "width" },
+    }
 }
 
 impl AbiSignature {

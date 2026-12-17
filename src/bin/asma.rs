@@ -145,7 +145,7 @@ fn cmd_disasm(args: &[String]) -> Result<(), String> {
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&module).map_err(|e| e.to_string())?
+            asma::json::to_string_pretty(&module).map_err(|e| e.to_string())?
         );
     } else if annotated {
         let mut out = format!(".arch {}\n.abi {}\n\n", module.arch, module.calling_conv);
@@ -269,7 +269,7 @@ fn emit_report(report: &AnalysisReport, json: bool) -> Result<(), String> {
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(report).map_err(|e| e.to_string())?
+            asma::json::to_string_pretty(report).map_err(|e| e.to_string())?
         );
         return Ok(());
     }

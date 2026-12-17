@@ -1,12 +1,17 @@
-use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Arch {
     X86_64,
     Aarch64,
     Riscv64,
+}
+crate::json_enum! {
+    Arch {
+        X86_64: "x86_64",
+        Aarch64: "aarch64",
+        Riscv64: "riscv64",
+    }
 }
 
 impl Arch {
@@ -50,12 +55,18 @@ impl fmt::Display for Arch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ObjectFormat {
     Elf,
     MachO,
     Coff,
+}
+crate::json_enum! {
+    ObjectFormat {
+        Elf: "elf",
+        MachO: "mach_o",
+        Coff: "coff",
+    }
 }
 
 impl ObjectFormat {
@@ -68,14 +79,22 @@ impl ObjectFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CallingConv {
     SysV64,
     Win64,
     Aapcs64,
     Lp64d,
     Naked,
+}
+crate::json_enum! {
+    CallingConv {
+        SysV64: "sys_v64",
+        Win64: "win64",
+        Aapcs64: "aapcs64",
+        Lp64d: "lp64d",
+        Naked: "naked",
+    }
 }
 
 impl CallingConv {
@@ -118,11 +137,18 @@ impl fmt::Display for CallingConv {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TargetSpec {
     pub arch: Arch,
     pub format: ObjectFormat,
     pub calling_conv: CallingConv,
+}
+crate::json_struct! {
+    TargetSpec {
+        arch: "arch",
+        format: "format",
+        calling_conv: "calling_conv",
+    }
 }
 
 impl TargetSpec {

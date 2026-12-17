@@ -1,12 +1,19 @@
-use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub line: u32,
     pub column: u32,
     pub offset: usize,
     pub len: usize,
+}
+crate::json_struct! {
+    Span {
+        line: "line",
+        column: "column",
+        offset: "offset",
+        len: "len",
+    }
 }
 
 impl Span {
@@ -20,20 +27,34 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagSeverity {
     Error,
     Warning,
 }
+crate::json_enum! {
+    DiagSeverity {
+        Error: "error",
+        Warning: "warning",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsmaDiag {
     pub code: String,
     pub severity: DiagSeverity,
     pub message: String,
     pub span: Option<Span>,
     pub hint: Option<String>,
+}
+crate::json_struct! {
+    AsmaDiag {
+        code: "code",
+        severity: "severity",
+        message: "message",
+        span: "span",
+        hint: "hint",
+    }
 }
 
 impl AsmaDiag {

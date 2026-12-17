@@ -1,9 +1,8 @@
 use crate::arch::inst_effects;
 use crate::ir::{Function, FunctionItem};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BasicBlock {
     pub id: usize,
     pub label: Option<String>,
@@ -14,12 +13,31 @@ pub struct BasicBlock {
     pub falls_off_end: bool,
     pub reachable: bool,
 }
+crate::json_struct! {
+    BasicBlock {
+        id: "id",
+        label: "label",
+        item_indices: "item_indices",
+        successors: "successors",
+        ends_with_ret: "ends_with_ret",
+        ends_with_uncond_jump: "ends_with_uncond_jump",
+        falls_off_end: "falls_off_end",
+        reachable: "reachable",
+    }
+}
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Cfg {
     pub blocks: Vec<BasicBlock>,
     pub label_to_block: HashMap<String, usize>,
     pub undefined_labels: Vec<(String, usize)>,
+}
+crate::json_struct! {
+    Cfg {
+        blocks: "blocks",
+        label_to_block: "label_to_block",
+        undefined_labels: "undefined_labels",
+    }
 }
 
 /// Builds a basic-block control-flow graph for a function.

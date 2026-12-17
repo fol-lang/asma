@@ -1,10 +1,12 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod analyze;
 pub mod arch;
 pub mod contract;
 pub mod diag;
 pub mod ir;
+#[allow(unsafe_code, clippy::should_implement_trait)]
+pub mod json;
 pub mod object;
 pub mod syntax;
 pub mod target;

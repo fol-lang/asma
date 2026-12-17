@@ -1,18 +1,24 @@
 use crate::diag::Span;
 use crate::target::Arch;
-use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RegClass {
     Gpr,
     Fp,
     Vec,
     Special,
 }
+crate::json_enum! {
+    RegClass {
+        Gpr: "gpr",
+        Fp: "fp",
+        Vec: "vec",
+        Special: "special",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reg {
     pub arch: Arch,
     pub class: RegClass,
@@ -23,6 +29,19 @@ pub struct Reg {
     pub is_zero: bool,
     pub arrangement: Option<String>,
     pub name: String,
+}
+crate::json_struct! {
+    Reg {
+        arch: "arch",
+        class: "class",
+        id: "id",
+        width: "width",
+        high_byte: "high_byte",
+        is_sp: "is_sp",
+        is_zero: "is_zero",
+        arrangement: "arrangement",
+        name: "name",
+    }
 }
 
 impl Reg {
@@ -99,8 +118,7 @@ impl fmt::Display for Reg {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RelocModifier {
     None,
     Lo12,
@@ -108,12 +126,28 @@ pub enum RelocModifier {
     PcrelHi,
     PcrelLo,
 }
+crate::json_enum! {
+    RelocModifier {
+        None: "none",
+        Lo12: "lo12",
+        Hi20: "hi20",
+        PcrelHi: "pcrel_hi",
+        PcrelLo: "pcrel_lo",
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SymbolRef {
     pub name: String,
     pub addend: i64,
     pub modifier: RelocModifier,
+}
+crate::json_struct! {
+    SymbolRef {
+        name: "name",
+        addend: "addend",
+        modifier: "modifier",
+    }
 }
 
 impl SymbolRef {
@@ -126,16 +160,21 @@ impl SymbolRef {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemIndexMode {
     Offset,
     PreIndex,
     PostIndex,
 }
+crate::json_enum! {
+    MemIndexMode {
+        Offset: "offset",
+        PreIndex: "pre_index",
+        PostIndex: "post_index",
+    }
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShiftKind {
     Lsl,
     Lsr,
@@ -144,6 +183,17 @@ pub enum ShiftKind {
     Uxtw,
     Sxtw,
     Sxtx,
+}
+crate::json_enum! {
+    ShiftKind {
+        Lsl: "lsl",
+        Lsr: "lsr",
+        Asr: "asr",
+        Ror: "ror",
+        Uxtw: "uxtw",
+        Sxtw: "sxtw",
+        Sxtx: "sxtx",
+    }
 }
 
 impl ShiftKind {
@@ -173,8 +223,7 @@ impl ShiftKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CondCode {
     Eq,
     Ne,
@@ -191,6 +240,25 @@ pub enum CondCode {
     Gt,
     Le,
     Al,
+}
+crate::json_enum! {
+    CondCode {
+        Eq: "eq",
+        Ne: "ne",
+        Cs: "cs",
+        Cc: "cc",
+        Mi: "mi",
+        Pl: "pl",
+        Vs: "vs",
+        Vc: "vc",
+        Hi: "hi",
+        Ls: "ls",
+        Ge: "ge",
+        Lt: "lt",
+        Gt: "gt",
+        Le: "le",
+        Al: "al",
+    }
 }
 
 impl CondCode {
@@ -277,7 +345,7 @@ impl CondCode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemAddr {
     pub size_hint: Option<u16>,
     pub base: Option<Reg>,
@@ -288,6 +356,19 @@ pub struct MemAddr {
     pub rip_relative: bool,
     pub index_mode: MemIndexMode,
     pub shift: Option<(ShiftKind, u8)>,
+}
+crate::json_struct! {
+    MemAddr {
+        size_hint: "size_hint",
+        base: "base",
+        index: "index",
+        scale: "scale",
+        disp: "disp",
+        symbol: "symbol",
+        rip_relative: "rip_relative",
+        index_mode: "index_mode",
+        shift: "shift",
+    }
 }
 
 impl Default for MemAddr {
@@ -306,7 +387,7 @@ impl Default for MemAddr {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Operand {
     Reg(Reg),
     Imm(i64),
@@ -320,16 +401,40 @@ pub enum Operand {
     Barrier(String),
     SysReg(String),
 }
+crate::json_enum! {
+    Operand {
+        Reg: "Reg" (_),
+        Imm: "Imm" (_),
+        Mem: "Mem" (_),
+        Label: "Label" (_),
+        Symbol: "Symbol" (_),
+        ParamAlias: "ParamAlias" (_),
+        RetAlias: "RetAlias",
+        Cond: "Cond" (_),
+        Shift: "Shift" { kind: "kind", amount: "amount" },
+        Barrier: "Barrier" (_),
+        SysReg: "SysReg" (_),
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instruction {
     pub arch: Arch,
     pub mnemonic: String,
     pub operands: Vec<Operand>,
     pub lock: bool,
     pub span: Option<Span>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raw_bytes: Vec<u8>,
+}
+crate::json_struct! {
+    Instruction {
+        arch: "arch",
+        mnemonic: "mnemonic",
+        operands: "operands",
+        lock: "lock",
+        span: "span",
+        raw_bytes: "raw_bytes" [default, skip_if = Vec::is_empty],
+    }
 }
 
 impl Instruction {

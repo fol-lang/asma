@@ -6,12 +6,17 @@ pub use cfg::{build_cfg, BasicBlock, Cfg};
 
 use crate::diag::{AsmaDiag, DiagSeverity};
 use crate::ir::Module;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct AnalysisReport {
     pub functions: Vec<FunctionAnalysis>,
     pub diagnostics: Vec<AsmaDiag>,
+}
+crate::json_struct! {
+    AnalysisReport {
+        functions: "functions",
+        diagnostics: "diagnostics",
+    }
 }
 
 impl AnalysisReport {

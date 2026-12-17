@@ -3,10 +3,9 @@ use crate::arch::inst_effects;
 use crate::diag::{AsmaDiag, DiagSeverity};
 use crate::ir::{AbiLocation, Function, FunctionItem, Operand, Reg, RegClass};
 use crate::target::{Arch, CallingConv};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct FunctionAnalysis {
     pub name: String,
     pub arch: Arch,
@@ -21,6 +20,23 @@ pub struct FunctionAnalysis {
     pub abi_compliant: bool,
     pub cfg: Cfg,
     pub diagnostics: Vec<AsmaDiag>,
+}
+crate::json_struct! {
+    FunctionAnalysis {
+        name: "name",
+        arch: "arch",
+        calling_conv: "calling_conv",
+        instruction_count: "instruction_count",
+        basic_block_count: "basic_block_count",
+        has_calls: "has_calls",
+        registers_read: "registers_read",
+        registers_written: "registers_written",
+        callee_saved_clobbered: "callee_saved_clobbered",
+        net_stack_delta: "net_stack_delta",
+        abi_compliant: "abi_compliant",
+        cfg: "cfg",
+        diagnostics: "diagnostics",
+    }
 }
 
 /// Statically verifies CFG, callee-saved registers, stack balance/alignment, and return init.
