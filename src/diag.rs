@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Span {
@@ -82,14 +81,36 @@ impl fmt::Display for AsmaDiag {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum AsmaError {
-    #[error("{}", format_diags(.0))]
     Diagnostics(Vec<AsmaDiag>),
-    #[error("object error: {0}")]
     Object(String),
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+}
+
+impl fmt::Display for AsmaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diagnostics(diags) => write!(f, "{}", format_diags(diags)),
+            Self::Object(message) => write!(f, "object error: {message}"),
+            Self::Io(err) => write!(f, "io error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for AsmaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for AsmaError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 impl AsmaError {
