@@ -16,6 +16,3 @@ path = "src/lib.rs"
 [[bin]]
 name = "asma"
 path = "src/bin/asma.rs"
-
-[dependencies]
-blake3 = "1"

@@ -2,6 +2,8 @@
 
 pub mod analyze;
 pub mod arch;
+#[allow(unsafe_code)]
+mod blake3;
 pub mod contract;
 pub mod diag;
 pub mod ir;
