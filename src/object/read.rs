@@ -4,7 +4,10 @@ use crate::ir::{
     AbiSignature, AbiType, Function, FunctionItem, Module, Operand, Section, SymbolRef,
 };
 use crate::target::{Arch, CallingConv, ObjectFormat};
-use object::{Architecture, BinaryFormat, Object, ObjectSection, ObjectSymbol as ObjSym, SectionKind};
+use super::parse::{
+    Architecture, BinaryFormat, File, RelocationFlags, RelocationTarget, SectionKind, SymbolKind,
+    R_RISCV_RELAX,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -46,7 +49,7 @@ pub struct DecodedObject {
 
 /// Parses an ELF, Mach-O, or COFF binary into sections, symbols, and relocations.
 pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
-    let file = object::File::parse(bytes)
+    let file = File::parse(bytes)
         .map_err(|e| AsmaError::Object(format!("failed to parse object file: {e}")))?;
 
     let arch = match file.architecture() {
@@ -91,13 +94,13 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
         for (offset, rel) in sec.relocations() {
             if matches!(
                 rel.flags(),
-                object::RelocationFlags::Elf { r_type } if arch == Arch::Riscv64 && r_type == object::elf::R_RISCV_RELAX
+                RelocationFlags::Elf { r_type } if arch == Arch::Riscv64 && r_type == R_RISCV_RELAX
             ) {
                 continue;
             }
             let (sym_name, same_section_target) = match rel.target() {
-                object::RelocationTarget::Symbol(idx) => {
-                    if let Ok(s) = file.symbol_by_index(idx) {
+                RelocationTarget::Symbol(idx) => {
+                    if let Some(s) = file.symbol_by_index(idx) {
                         let name = s.name().unwrap_or("").to_string();
                         let same_sec = (s.section_index() == Some(sec.index()))
                             .then(|| (s.address() as i64 + rel.addend() - sec.address() as i64))
@@ -107,13 +110,8 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
                         (String::new(), None)
                     }
                 }
-                object::RelocationTarget::Section(idx) => {
-                    let name = file
-                        .section_by_index(idx)
-                        .ok()
-                        .and_then(|s| s.name().ok())
-                        .unwrap_or("")
-                        .to_string();
+                RelocationTarget::Section(idx) => {
+                    let name = file.section_name(idx).unwrap_or("").to_string();
                     let same_sec = (idx == sec.index())
                         .then(|| rel.addend())
                         .and_then(|v| u64::try_from(v).ok());
@@ -139,25 +137,20 @@ pub fn read_object(bytes: &[u8]) -> Result<DecodedObject, AsmaError> {
 
     let mut symbols = Vec::new();
     for sym in file.symbols() {
-        let Ok(name) = sym.name() else { continue };
+        let Some(name) = sym.name() else { continue };
         if name.is_empty() {
             continue;
         }
         let Some(sec_idx) = sym.section_index() else {
             continue;
         };
-        let sec_name = file
-            .section_by_index(sec_idx)
-            .ok()
-            .and_then(|s| s.name().ok())
-            .unwrap_or("")
-            .to_string();
+        let sec_name = file.section_name(sec_idx).unwrap_or("").to_string();
         symbols.push(ObjectSymbol {
             name: name.to_string(),
             section: sec_name,
             address: sym.address(),
             size: sym.size(),
-            is_function: sym.kind() == object::SymbolKind::Text,
+            is_function: sym.kind() == SymbolKind::Text,
             is_global: sym.is_global(),
         });
     }
