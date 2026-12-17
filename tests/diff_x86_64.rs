@@ -1,3 +1,5 @@
+mod common;
+
 use asma::arch::x86_64::{assemble_function, disassemble_bytes};
 use asma::object::{emit_object, read_object};
 use asma::syntax::{format_function, format_module, parse_module};
@@ -6,7 +8,7 @@ use asma::{assemble_module, assemble_source_to_object};
 use std::process::Command;
 
 fn clang_assemble_x86_text(intel_asm: &str) -> Vec<u8> {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let src_path = dir.path().join("oracle.s");
     let obj_path = dir.path().join("oracle.o");
     let full = format!(".intel_syntax noprefix\n.text\n.globl oracle\noracle:\n{intel_asm}\n");
@@ -226,7 +228,7 @@ fn native_x86_64_execution_via_cc_linker() {
     let obj_bytes =
         assemble_source_to_object(src, TargetSpec::X86_64_LINUX_ELF).expect("assemble object");
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let obj_path = dir.path().join("kernels.o");
     let c_path = dir.path().join("harness.c");
     let bin_path = dir.path().join("harness");

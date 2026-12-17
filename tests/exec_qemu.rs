@@ -1,3 +1,5 @@
+mod common;
+
 use asma::assemble_module;
 use asma::syntax::parse_module;
 use std::os::unix::fs::PermissionsExt;
@@ -48,7 +50,7 @@ fn run_elf_under(runner: &str, e_machine: u16, code: &[u8]) -> i32 {
 }
 
 fn run_elf_under_args(runner: &str, extra_args: &[&str], e_machine: u16, code: &[u8]) -> i32 {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let bin = dir.path().join("prog");
     let elf = wrap_static_linux_elf64(e_machine, code);
     std::fs::write(&bin, elf).expect("write elf");

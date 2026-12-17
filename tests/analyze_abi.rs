@@ -1,3 +1,5 @@
+mod common;
+
 use asma::analyze::analyze_module;
 use asma::object::disassemble_object;
 use asma::syntax::{format_module, parse_module};
@@ -172,7 +174,7 @@ fn disassembles_object_file_back_to_canonical_asma_and_roundtrips() {
 
 #[test]
 fn cli_end_to_end_asm_check_disasm_inspect_roundtrip() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let src_path = dir.path().join("demo.asm");
     let obj_path = dir.path().join("demo.o");
     std::fs::write(

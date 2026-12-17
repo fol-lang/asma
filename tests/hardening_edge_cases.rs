@@ -1,3 +1,5 @@
+mod common;
+
 use asma::analyze::analyze_module;
 use asma::arch::{aarch64, riscv64, x86_64};
 use asma::assemble_module;
@@ -6,7 +8,7 @@ use asma::syntax::{format_instruction, parse_module};
 use std::process::Command;
 
 fn clang_assemble_x86(body: &str) -> Vec<u8> {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let s = dir.path().join("t.s");
     let o = dir.path().join("t.o");
     std::fs::write(&s, format!(".intel_syntax noprefix\n.text\n.globl f\nf:\n{body}\n")).unwrap();
@@ -382,7 +384,7 @@ g_scratch:
 "#;
     let target = asma::target::TargetSpec::from_triple("x86_64-unknown-linux-gnu").unwrap();
     let obj_bytes = asma::assemble_source_to_object(asm_src, target).expect("assemble");
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let obj_path = dir.path().join("stack_and_data.o");
     let c_path = dir.path().join("driver.c");
     let bin_path = dir.path().join("driver");
@@ -432,7 +434,7 @@ fn aarch64_range_checks_and_shifted_mov_match_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("a64.o");
     let out = Command::new("clang")
         .args(["-target", "aarch64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", obj_c.to_str().unwrap()])
@@ -510,7 +512,7 @@ fn disassembles_and_reassembles_real_clang_o2_x86_64_object() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let c_path = dir.path().join("real.c");
     let obj_path = dir.path().join("real.o");
     std::fs::write(
@@ -554,7 +556,7 @@ fn aarch64_round2_movi_fmadd_shifted_logical_and_fp_postindex_match_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("a64_r2.o");
     let out = Command::new("clang")
         .args(["-target", "aarch64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", obj_c.to_str().unwrap()])
@@ -723,7 +725,7 @@ fn aarch64_round3_fp_compare_select_cvt_ubfx_and_fp_pair_match_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("a64_r3.o");
     let gas_src = concat!(
         ".text\n",
@@ -927,7 +929,7 @@ fn aarch64_neon_byte_word_simd_matches_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("a64_neon_bytes.o");
     let gas_src = concat!(
         ".text\n",
@@ -1040,7 +1042,7 @@ fn riscv64_rvv_byte_word_simd_matches_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("rv64_rvv_bytes.o");
     let gas_src = concat!(
         ".text\n",
@@ -1168,7 +1170,7 @@ fn aarch64_crc_aes_dotprod_match_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("a64_crypto_dp.o");
     let gas_src = concat!(
         ".text\n",
@@ -1238,7 +1240,7 @@ fn riscv64_zbc_clmul_and_rvv_vwmacc_match_clang() {
     if Command::new("clang").arg("--version").output().is_err() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
     let obj_c = dir.path().join("rv64_zbc_vwmacc.o");
     let gas_src = concat!(
         ".text\n",

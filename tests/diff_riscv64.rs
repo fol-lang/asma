@@ -1,10 +1,12 @@
+mod common;
+
 use asma::arch::riscv64::{assemble_function, disassemble_bytes};
 use asma::object::read_object;
 use asma::syntax::{format_function, parse_module};
 use std::process::Command;
 
 fn clang_assemble_riscv64(asm_body: &str) -> Vec<u8> {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = common::tempdir().expect("tempdir");
     let src_path = dir.path().join("oracle.s");
     let obj_path = dir.path().join("oracle.o");
     let full = format!(".option norvc\n.text\n.globl oracle\noracle:\n{asm_body}\n");

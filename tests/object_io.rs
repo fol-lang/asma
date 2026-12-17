@@ -1,3 +1,5 @@
+mod common;
+
 use asma::ir::{
     AssembledModule, AssembledSection, DefinedSymbol, RelocKind, Relocation, SectionKind,
 };
@@ -180,7 +182,7 @@ fn emits_valid_dwarf_eh_frame_verified_by_readelf_for_all_three_arches() {
     ];
 
     let has_readelf = Command::new("readelf").arg("--version").output().is_ok();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir().unwrap();
 
     for (target, src) in cases {
         let obj_bytes = asma::assemble_source_to_object(src, target).expect("assemble with eh_frame");
