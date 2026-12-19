@@ -51,6 +51,11 @@ pub fn breg(id: u8) -> Reg {
     Reg::fp(Arch::Aarch64, idx, 8, format!("b{idx}"))
 }
 
+pub fn hreg(id: u8) -> Reg {
+    let idx = id & 31;
+    Reg::fp(Arch::Aarch64, idx, 16, format!("h{idx}"))
+}
+
 pub fn sreg(id: u8) -> Reg {
     let idx = id & 31;
     Reg::fp(Arch::Aarch64, idx, 32, format!("s{idx}"))
@@ -106,6 +111,13 @@ pub fn parse_reg(raw: &str) -> Option<Reg> {
         if let Ok(id) = rest.parse::<u8>() {
             if id <= 31 {
                 return Some(breg(id));
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix('h') {
+        if let Ok(id) = rest.parse::<u8>() {
+            if id <= 31 {
+                return Some(hreg(id));
             }
         }
     }

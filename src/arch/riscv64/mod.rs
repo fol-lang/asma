@@ -101,9 +101,22 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
     }
     if matches!(
         m,
-        "beq" | "bne" | "blt" | "bge" | "bltu" | "bgeu"
-            | "ble" | "bgt" | "bleu" | "bgtu"
-            | "beqz" | "bnez" | "blez" | "bgez" | "bltz" | "bgtz"
+        "beq"
+            | "bne"
+            | "blt"
+            | "bge"
+            | "bltu"
+            | "bgeu"
+            | "ble"
+            | "bgt"
+            | "bleu"
+            | "bgtu"
+            | "beqz"
+            | "bnez"
+            | "blez"
+            | "bgez"
+            | "bltz"
+            | "bgtz"
     ) {
         fx.is_branch = true;
         for op in ops {
@@ -128,7 +141,10 @@ pub fn inst_effects(inst: &Instruction) -> InstEffects {
         }
         return fx;
     }
-    if matches!(m, "sb" | "sh" | "sw" | "sd" | "fsw" | "fsd") {
+    if matches!(
+        m,
+        "sb" | "sh" | "sw" | "sd" | "fsw" | "fsd" | "vse8.v" | "vse16.v" | "vse32.v" | "vse64.v"
+    ) {
         for op in ops {
             match op {
                 Operand::Reg(r) => fx.reads.push(r.clone()),
@@ -173,12 +189,7 @@ fn is_rv_saved_or_ra(id: u8) -> bool {
     id == 1 || matches!(id, 8 | 9 | 18..=27)
 }
 
-fn record_riscv64_cfi(
-    inst: &Instruction,
-    end_pc: u32,
-    cfa_offset: &mut u64,
-    out: &mut Vec<CfiOp>,
-) {
+fn record_riscv64_cfi(inst: &Instruction, end_pc: u32, cfa_offset: &mut u64, out: &mut Vec<CfiOp>) {
     let m = inst.mnemonic.as_str();
     match (m, inst.operands.as_slice()) {
         ("addi", [Operand::Reg(rd), Operand::Reg(rs1), Operand::Imm(imm)])

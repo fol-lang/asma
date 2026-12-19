@@ -9,7 +9,10 @@ pub fn disassemble_bytes(bytes: &[u8]) -> Result<Vec<Instruction>, AsmaError> {
     if bytes.len() % 4 != 0 {
         return Err(AsmaError::single(AsmaDiag::error(
             "M1020",
-            format!("AArch64 byte stream length {} is not a multiple of 4", bytes.len()),
+            format!(
+                "AArch64 byte stream length {} is not a multiple of 4",
+                bytes.len()
+            ),
             None,
         )));
     }
@@ -25,11 +28,19 @@ pub fn disassemble_bytes(bytes: &[u8]) -> Result<Vec<Instruction>, AsmaError> {
 }
 
 fn gpr(id: u32, is64: bool) -> Reg {
-    if is64 { xreg(id as u8) } else { wreg(id as u8) }
+    if is64 {
+        xreg(id as u8)
+    } else {
+        wreg(id as u8)
+    }
 }
 
 fn gpr_sp(id: u32, is64: bool) -> Reg {
-    if is64 { xreg_sp(id as u8) } else { wreg_sp(id as u8) }
+    if is64 {
+        xreg_sp(id as u8)
+    } else {
+        wreg_sp(id as u8)
+    }
 }
 
 fn sext(val: u32, bits: u32) -> i64 {
@@ -44,23 +55,39 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     // RET
     if (w & 0xffff_fc1f) == 0xd65f_0000 {
         let rn = (w >> 5) & 31;
-        let ops = if rn == 30 { vec![] } else { vec![Operand::Reg(xreg(rn as u8))] };
+        let ops = if rn == 30 {
+            vec![]
+        } else {
+            vec![Operand::Reg(xreg(rn as u8))]
+        };
         return Ok(Instruction::new(Arch::Aarch64, "ret", ops));
     }
     // BR / BLR
     if (w & 0xffdf_fc1f) == 0xd61f_0000 {
         let rn = (w >> 5) & 31;
         let mnem = if (w >> 21) & 1 != 0 { "blr" } else { "br" };
-        return Ok(Instruction::new(Arch::Aarch64, mnem, vec![Operand::Reg(xreg(rn as u8))]));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            mnem,
+            vec![Operand::Reg(xreg(rn as u8))],
+        ));
     }
     // SVC / BRK
     if (w & 0xffe0_001f) == 0xd400_0001 {
         let imm = ((w >> 5) & 0xffff) as i64;
-        return Ok(Instruction::new(Arch::Aarch64, "svc", vec![Operand::Imm(imm)]));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "svc",
+            vec![Operand::Imm(imm)],
+        ));
     }
     if (w & 0xffe0_001f) == 0xd420_0000 {
         let imm = ((w >> 5) & 0xffff) as i64;
-        return Ok(Instruction::new(Arch::Aarch64, "brk", vec![Operand::Imm(imm)]));
+        return Ok(Instruction::new(
+            Arch::Aarch64,
+            "brk",
+            vec![Operand::Imm(imm)],
+        ));
     }
     // Barriers (DSB / DMB / ISB)
     if (w & 0xffff_f09f) == 0xd503_309f {
@@ -181,7 +208,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         let imm12 = ((w >> 10) & 0xfff) as i64;
         let rn = gpr_sp((w >> 5) & 31, is64);
         let rd_id = w & 31;
-        let rd = if s { gpr(rd_id, is64) } else { gpr_sp(rd_id, is64) };
+        let rd = if s {
+            gpr(rd_id, is64)
+        } else {
+            gpr_sp(rd_id, is64)
+        };
         let mnem = match (is_sub, s) {
             (false, false) => "add",
             (false, true) => "adds",
@@ -205,7 +236,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         let immr = (w >> 16) & 0x3f;
         let imms = (w >> 10) & 0x3f;
         let rn = gpr((w >> 5) & 31, is64);
-        let rd = if opc == 3 { gpr(w & 31, is64) } else { gpr_sp(w & 31, is64) };
+        let rd = if opc == 3 {
+            gpr(w & 31, is64)
+        } else {
+            gpr_sp(w & 31, is64)
+        };
         let val = decode_bitmask_imm(n, immr, imms, is64).unwrap_or(0) as i64;
         let mnem = match opc {
             0 => "and",
@@ -240,14 +275,22 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             return Ok(Instruction::new(
                 Arch::Aarch64,
                 "lsr",
-                vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(immr as i64)],
+                vec![
+                    Operand::Reg(rd),
+                    Operand::Reg(rn),
+                    Operand::Imm(immr as i64),
+                ],
             ));
         }
         if opc == 0 && imms == width - 1 {
             return Ok(Instruction::new(
                 Arch::Aarch64,
                 "asr",
-                vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Imm(immr as i64)],
+                vec![
+                    Operand::Reg(rd),
+                    Operand::Reg(rn),
+                    Operand::Imm(immr as i64),
+                ],
             ));
         }
         if matches!(opc, 0 | 2) && imms >= immr {
@@ -330,7 +373,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             (3, 0) => "ands",
             _ => "bics",
         };
-        let mut ops = vec![Operand::Reg(rd), Operand::Reg(gpr(rn_id, is64)), Operand::Reg(rm)];
+        let mut ops = vec![
+            Operand::Reg(rd),
+            Operand::Reg(gpr(rn_id, is64)),
+            Operand::Reg(rm),
+        ];
         if imm6 > 0 {
             let kind = match shift_bits {
                 1 => ShiftKind::Lsr,
@@ -360,7 +407,12 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         return Ok(Instruction::new(
             Arch::Aarch64,
             mnem,
-            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), Operand::Cond(cc)],
+            vec![
+                Operand::Reg(rd),
+                Operand::Reg(rn),
+                Operand::Reg(rm),
+                Operand::Cond(cc),
+            ],
         ));
     }
     // Data-processing 2-source (udiv, sdiv, lslv, lsrv, asrv, rorv, crc32*)
@@ -488,7 +540,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             }
         } else {
             let is64 = opc >= 2;
-            (gpr(w & 31, is64), gpr((w >> 10) & 31, is64), if is64 { 8 } else { 4 })
+            (
+                gpr(w & 31, is64),
+                gpr((w >> 10) & 31, is64),
+                if is64 { 8 } else { 4 },
+            )
         };
         let index_mode = match mode {
             1 => MemIndexMode::PostIndex,
@@ -592,7 +648,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
                 )
             } else {
                 let mnem = if opc == 1 { "ldr" } else { "str" };
-                let rt = if size == 3 { dreg(rt_id as u8) } else { sreg(rt_id as u8) };
+                let rt = if size == 3 {
+                    dreg(rt_id as u8)
+                } else {
+                    sreg(rt_id as u8)
+                };
                 (mnem, rt)
             };
             return Ok(Instruction::new(
@@ -702,15 +762,24 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Reg(rn)],
         ));
     }
-    if (w & 0xbfff_fc00) == 0x0e31_b800 {
-        let arr = if (w >> 30) & 1 != 0 { "16b" } else { "8b" };
-        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
-        let rd = crate::arch::aarch64::regs::breg((w & 31) as u8);
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            "addv",
-            vec![Operand::Reg(rd), Operand::Reg(rn)],
-        ));
+    if (w & 0xbf3f_fc00) == 0x0e31_b800 {
+        let q = (w >> 30) & 1;
+        let sz = (w >> 22) & 3;
+        if let Some((arr, rd)) = match (q, sz) {
+            (0, 0) => Some(("8b", crate::arch::aarch64::regs::breg((w & 31) as u8))),
+            (1, 0) => Some(("16b", crate::arch::aarch64::regs::breg((w & 31) as u8))),
+            (0, 1) => Some(("4h", crate::arch::aarch64::regs::hreg((w & 31) as u8))),
+            (1, 1) => Some(("8h", crate::arch::aarch64::regs::hreg((w & 31) as u8))),
+            (1, 2) => Some(("4s", crate::arch::aarch64::regs::sreg((w & 31) as u8))),
+            _ => None,
+        } {
+            let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                "addv",
+                vec![Operand::Reg(rd), Operand::Reg(rn)],
+            ));
+        }
     }
     // NEON 128-bit vector FP (fadd, fsub, fmul, fdiv, fmla, fmls, faddp, eor)
     if (w & 0xffff_fc00) == 0x7e70_d800 {
@@ -820,39 +889,62 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
         ));
     }
-    // NEON umull / umull2 (8b/16b -> 8h)
-    if (w & 0xbfe0_fc00) == 0x2e20_c000 {
+    // NEON umull / umull2 (8b/16b -> 8h, 4h/8h -> 4s, 2s/4s -> 2d)
+    if (w & 0xbf20_fc00) == 0x2e20_c000 {
         let is2 = (w >> 30) & 1 != 0;
-        let src_arr = if is2 { "16b" } else { "8b" };
-        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(src_arr));
-        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
-        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some("8h"));
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            if is2 { "umull2" } else { "umull" },
-            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
-        ));
+        let sz = (w >> 22) & 3;
+        if let Some((dst_arr, src_arr)) = match sz {
+            0 => Some(("8h", if is2 { "16b" } else { "8b" })),
+            1 => Some(("4s", if is2 { "8h" } else { "4h" })),
+            2 => Some(("2d", if is2 { "4s" } else { "2s" })),
+            _ => None,
+        } {
+            let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(src_arr));
+            let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
+            let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(dst_arr));
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                if is2 { "umull2" } else { "umull" },
+                vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+            ));
+        }
     }
     // NEON uxtl / uxtl2 & uqxtn / uqxtn2
-    if (w & 0xbfff_fc00) == 0x2f08_a400 {
+    if (w & 0xbf87_fc00) == 0x2f00_a400 {
         let is2 = (w >> 30) & 1 != 0;
-        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
-        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some("8h"));
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            if is2 { "uxtl2" } else { "uxtl" },
-            vec![Operand::Reg(rd), Operand::Reg(rn)],
-        ));
+        let immh = (w >> 19) & 0xf;
+        if let Some((dst_arr, src_arr)) = match immh {
+            0b0001 => Some(("8h", if is2 { "16b" } else { "8b" })),
+            0b0010 => Some(("4s", if is2 { "8h" } else { "4h" })),
+            0b0100 => Some(("2d", if is2 { "4s" } else { "2s" })),
+            _ => None,
+        } {
+            let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
+            let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(dst_arr));
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                if is2 { "uxtl2" } else { "uxtl" },
+                vec![Operand::Reg(rd), Operand::Reg(rn)],
+            ));
+        }
     }
-    if (w & 0xbfff_fc00) == 0x2e21_4800 {
+    if (w & 0xbf3f_fc00) == 0x2e21_4800 {
         let is2 = (w >> 30) & 1 != 0;
-        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("8h"));
-        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            if is2 { "uqxtn2" } else { "uqxtn" },
-            vec![Operand::Reg(rd), Operand::Reg(rn)],
-        ));
+        let sz = (w >> 22) & 3;
+        if let Some((dst_arr, src_arr)) = match sz {
+            0 => Some((if is2 { "16b" } else { "8b" }, "8h")),
+            1 => Some((if is2 { "8h" } else { "4h" }, "4s")),
+            2 => Some((if is2 { "4s" } else { "2s" }, "2d")),
+            _ => None,
+        } {
+            let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(src_arr));
+            let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(dst_arr));
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                if is2 { "uqxtn2" } else { "uqxtn" },
+                vec![Operand::Reg(rd), Operand::Reg(rn)],
+            ));
+        }
     }
     // NEON ushr / shl / shrn / shrn2
     if (w & 0xbf80_fc00) == 0x2f00_0400 || (w & 0xbf80_fc00) == 0x0f00_5400 {
@@ -868,7 +960,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         } else {
             (8, if q != 0 { "16b" } else { "8b" })
         };
-        let shift = if is_ushr { 2 * esize - imm } else { imm - esize };
+        let shift = if is_ushr {
+            2 * esize - imm
+        } else {
+            imm - esize
+        };
         let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
         let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
         return Ok(Instruction::new(
@@ -882,7 +978,8 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         let imm = ((w >> 16) & 0x7f) as i64;
         let shift = 16 - imm;
         let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some("8h"));
-        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
+        let rd =
+            crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(if is2 { "16b" } else { "8b" }));
         return Ok(Instruction::new(
             Arch::Aarch64,
             if is2 { "shrn2" } else { "shrn" },
@@ -902,24 +999,32 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
             vec![Operand::Reg(rd), Operand::Imm(imm8)],
         ));
     }
-    if let Some(mnem) = match w & 0xffa0_fc00 {
-        0x4e20_d400 => Some("fadd"),
-        0x4ea0_d400 => Some("fsub"),
-        0x6e20_dc00 => Some("fmul"),
-        0x6e20_fc00 => Some("fdiv"),
-        0x4e20_cc00 => Some("fmla"),
-        0x4ea0_cc00 => Some("fmls"),
+    if let Some(mnem) = match w & 0xbfa0_fc00 {
+        0x0e20_d400 => Some("fadd"),
+        0x0ea0_d400 => Some("fsub"),
+        0x2e20_dc00 => Some("fmul"),
+        0x2e20_fc00 => Some("fdiv"),
+        0x0e20_cc00 => Some("fmla"),
+        0x0ea0_cc00 => Some("fmls"),
         _ => None,
     } {
-        let arr = if (w >> 22) & 1 != 0 { "2d" } else { "4s" };
-        let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
-        let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
-        let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
-        return Ok(Instruction::new(
-            Arch::Aarch64,
-            mnem,
-            vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
-        ));
+        let q = (w >> 30) & 1;
+        let sz = (w >> 22) & 1;
+        if let Some(arr) = match (q, sz) {
+            (0, 0) => Some("2s"),
+            (1, 0) => Some("4s"),
+            (1, 1) => Some("2d"),
+            _ => None,
+        } {
+            let rm = crate::arch::aarch64::regs::vreg(((w >> 16) & 31) as u8, Some(arr));
+            let rn = crate::arch::aarch64::regs::vreg(((w >> 5) & 31) as u8, Some(arr));
+            let rd = crate::arch::aarch64::regs::vreg((w & 31) as u8, Some(arr));
+            return Ok(Instruction::new(
+                Arch::Aarch64,
+                mnem,
+                vec![Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm)],
+            ));
+        }
     }
 
     // NEON integer vector add / sub & pairwise addp d, vn.2d
@@ -974,7 +1079,13 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         let is64 = ((w >> 22) & 3) == 1;
         let o1 = (w >> 21) & 1;
         let o0 = (w >> 15) & 1;
-        let mk = |id: u32| if is64 { dreg((id & 31) as u8) } else { sreg((id & 31) as u8) };
+        let mk = |id: u32| {
+            if is64 {
+                dreg((id & 31) as u8)
+            } else {
+                sreg((id & 31) as u8)
+            }
+        };
         let mnem = match (o1, o0) {
             (0, 0) => "fmadd",
             (0, 1) => "fmsub",
@@ -997,10 +1108,22 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0x7f20_0c00) == 0x1e20_0800 {
         let ftype = (w >> 22) & 3;
         let is64 = ftype == 1;
-        let rm = if is64 { dreg(((w >> 16) & 31) as u8) } else { sreg(((w >> 16) & 31) as u8) };
+        let rm = if is64 {
+            dreg(((w >> 16) & 31) as u8)
+        } else {
+            sreg(((w >> 16) & 31) as u8)
+        };
         let opc = (w >> 12) & 0xf;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         let mnem = match opc {
             0 => "fmul",
             1 => "fdiv",
@@ -1018,11 +1141,19 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0xff20_fc17) == 0x1e20_2000 {
         let is64 = ((w >> 22) & 3) == 1;
         let with_zero = (w >> 3) & 1 != 0;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
         let rhs = if with_zero {
             Operand::Imm(0)
         } else {
-            let rm = if is64 { dreg(((w >> 16) & 31) as u8) } else { sreg(((w >> 16) & 31) as u8) };
+            let rm = if is64 {
+                dreg(((w >> 16) & 31) as u8)
+            } else {
+                sreg(((w >> 16) & 31) as u8)
+            };
             Operand::Reg(rm)
         };
         return Ok(Instruction::new(
@@ -1033,7 +1164,13 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
     if (w & 0xff20_0c00) == 0x1e20_0c00 {
         let is64 = ((w >> 22) & 3) == 1;
-        let mk = |id: u32| if is64 { dreg((id & 31) as u8) } else { sreg((id & 31) as u8) };
+        let mk = |id: u32| {
+            if is64 {
+                dreg((id & 31) as u8)
+            } else {
+                sreg((id & 31) as u8)
+            }
+        };
         let cc = CondCode::from_aarch64_bits((w >> 12) & 0xf).unwrap_or(CondCode::Al);
         return Ok(Instruction::new(
             Arch::Aarch64,
@@ -1051,21 +1188,35 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fcvt",
-            vec![Operand::Reg(dreg((w & 31) as u8)), Operand::Reg(sreg(((w >> 5) & 31) as u8))],
+            vec![
+                Operand::Reg(dreg((w & 31) as u8)),
+                Operand::Reg(sreg(((w >> 5) & 31) as u8)),
+            ],
         ));
     }
     if (w & 0xffff_fc00) == 0x1e62_4000 {
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fcvt",
-            vec![Operand::Reg(sreg((w & 31) as u8)), Operand::Reg(dreg(((w >> 5) & 31) as u8))],
+            vec![
+                Operand::Reg(sreg((w & 31) as u8)),
+                Operand::Reg(dreg(((w >> 5) & 31) as u8)),
+            ],
         ));
     }
     // Scalar FP fabs / fneg / fsqrt / fmov
     if (w & 0xff3f_fc00) == 0x1e20_c000 {
         let is64 = ((w >> 22) & 3) == 1;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fabs",
@@ -1074,8 +1225,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
     if (w & 0xff3f_fc00) == 0x1e21_4000 {
         let is64 = ((w >> 22) & 3) == 1;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fneg",
@@ -1084,8 +1243,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
     if (w & 0xff3f_fc00) == 0x1e21_c000 {
         let is64 = ((w >> 22) & 3) == 1;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fsqrt",
@@ -1094,8 +1261,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
     if (w & 0xff3f_fc00) == 0x1e20_4000 {
         let is64 = ((w >> 22) & 3) == 1;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fmov",
@@ -1105,7 +1280,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0x7f3f_fc00) == 0x1e27_0000 {
         let is64 = (w >> 31) != 0;
         let rn = gpr((w >> 5) & 31, is64);
-        let rd = if is64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rd = if is64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             "fmov",
@@ -1114,7 +1293,11 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     }
     if (w & 0x7f3f_fc00) == 0x1e26_0000 {
         let is64 = (w >> 31) != 0;
-        let rn = if is64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
+        let rn = if is64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
         let rd = gpr(w & 31, is64);
         return Ok(Instruction::new(
             Arch::Aarch64,
@@ -1126,8 +1309,16 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0x7f3e_fc00) == 0x1e38_0000 {
         let gpr64 = (w >> 31) != 0;
         let fp64 = ((w >> 22) & 3) == 1;
-        let mnem = if ((w >> 16) & 1) == 0 { "fcvtzs" } else { "fcvtzu" };
-        let rn = if fp64 { dreg(((w >> 5) & 31) as u8) } else { sreg(((w >> 5) & 31) as u8) };
+        let mnem = if ((w >> 16) & 1) == 0 {
+            "fcvtzs"
+        } else {
+            "fcvtzu"
+        };
+        let rn = if fp64 {
+            dreg(((w >> 5) & 31) as u8)
+        } else {
+            sreg(((w >> 5) & 31) as u8)
+        };
         let rd = gpr(w & 31, gpr64);
         return Ok(Instruction::new(
             Arch::Aarch64,
@@ -1138,9 +1329,17 @@ fn decode_word(w: u32, pc: usize) -> Result<Instruction, AsmaError> {
     if (w & 0x7f3e_fc00) == 0x1e22_0000 {
         let gpr64 = (w >> 31) != 0;
         let fp64 = ((w >> 22) & 3) == 1;
-        let mnem = if ((w >> 16) & 1) == 0 { "scvtf" } else { "ucvtf" };
+        let mnem = if ((w >> 16) & 1) == 0 {
+            "scvtf"
+        } else {
+            "ucvtf"
+        };
         let rn = gpr((w >> 5) & 31, gpr64);
-        let rd = if fp64 { dreg((w & 31) as u8) } else { sreg((w & 31) as u8) };
+        let rd = if fp64 {
+            dreg((w & 31) as u8)
+        } else {
+            sreg((w & 31) as u8)
+        };
         return Ok(Instruction::new(
             Arch::Aarch64,
             mnem,
